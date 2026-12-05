@@ -360,10 +360,13 @@ void player_update(Player *p, uint16_t buttons, int32_t cam_yaw) {
 		    iabs(sf) > RUNNING_SPEED) {
 			p->state = PLAYER_ROLL;
 		}
-		if ((buttons & PAD_DOWN) && iabs(sf) < (FP_ONE * 2) &&
-		    p->state == PLAYER_GROUND) {
+		/* Spin dash: crouch (down) and rev (cross) to charge, let go of cross
+		 * to fire. Requiring both buttons is what stops a plain crouch from
+		 * launching the player instantly. */
+		if ((buttons & PAD_DOWN) && (buttons & PAD_CROSS) &&
+		    iabs(sf) < (FP_ONE * 2) && p->state == PLAYER_GROUND) {
 			p->state = PLAYER_SPINDASH;
-			p->spindash = 0;
+			p->spindash = 1;
 		}
 
 		if ((buttons & PAD_CROSS) && p->state != PLAYER_SPINDASH) {
