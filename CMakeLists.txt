@@ -80,7 +80,11 @@ file(GLOB PSKatana_STAGE_PVMS "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/BEACH0[0-9].PRS.
 # object texlist, whose pages are OBJ_BEACH.PRS -- not any of the three PVMs
 # the land uses. Without them the stage still converts, land only.
 set(PSKatana_STAGE_PROPS_PVM "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/OBJ_BEACH.PRS.raw")
-file(GLOB PSKatana_STAGE_SETS "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/SET0*S.BIN")
+# Act 1's set and only act 1's: SET0100S is act 0's, whose placements are in a
+# different part of the stage entirely (its z spans -150..1916 against act 1's
+# land at -2 897..-627, and none of its 788 objects stands on act 1's ground).
+# Act 1's own set has 989 placements, 915 of which stand on the converted land.
+set(PSKatana_STAGE_SETS "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/SET0101S.BIN")
 
 if(PSKatana_STAGE AND EXISTS "${PSKatana_STAGE_MODULE}" AND PSKatana_STAGE_PVMS)
 	list(APPEND PSKatana_STAGE_ARGS --module "${PSKatana_STAGE_MODULE}")
@@ -100,16 +104,10 @@ if(PSKatana_STAGE AND EXISTS "${PSKatana_STAGE_MODULE}" AND PSKatana_STAGE_PVMS)
 		message(STATUS "Set pieces: none (no OBJ_BEACH.PRS or SET0*S.BIN in .tmp/)")
 	endif()
 
-	# Where the act starts. The land table's first entry is a chunk centre; the
-	# camera file's first zone is the act's own start point, and the converter
-	# ranks the shipped slice and the player's spawn from it.
-	set(PSKatana_STAGE_CAMERA "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/CAM0100S.BIN")
-	if(EXISTS "${PSKatana_STAGE_CAMERA}")
-		list(APPEND PSKatana_STAGE_ARGS --camera "${PSKatana_STAGE_CAMERA}")
-		message(STATUS "Act start: ${PSKatana_STAGE_CAMERA}")
-	else()
-		message(STATUS "Act start: the land table's first chunk")
-	endif()
+	# Where the act starts: the game's own start table (src/stage/stage.c's
+	# sonic_starts, which stage_place_player reads), act 1's entry. It is not a
+	# camera zone -- CAM0100S belongs to act 0 and sits in act 0's frame.
+	message(STATUS "Act start: the game's start table, act 1")
 
 	# The player's mesh. The Sonic The Fighters model in models/championshipsonic
 	# gives the standing character (1 298 triangles) and its own spin ball (960),

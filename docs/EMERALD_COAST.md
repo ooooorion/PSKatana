@@ -280,9 +280,9 @@ triangle budget is met. Measured, act 1:
 |---|---|
 | chunks in the act | 152 |
 | triangles in the act | 15 771 |
-| triangles shipped | 2 974 (26 chunks, from the act's start) |
-| archive | 271 320 bytes of `ARCHIVE_LIMIT` 327 680 |
-| collision | 2 231 triangles, 26x9 grid of 128-unit cells |
+| triangles shipped | 2 988 (act 1 land from its start, plus 590 of set pieces) |
+| archive | 272 372 bytes of `ARCHIVE_LIMIT` 327 680 |
+| collision | 2 302 triangles, 14x20 grid of 128-unit cells |
 | sliver triangles | 118 drawn, not collided (zero XZ footprint) |
 
 `src/game/asset.c` sizes its resident buffer with the same 320 KiB limit, in
@@ -294,25 +294,25 @@ The three land tables in `STG01.PRS` are 152 (act 1, clip 2 000), 445 (clip
 1 800) and 190 (clip 600); `--table 0x...` picks one, and the default is the
 one drawn furthest, which is act 1's.
 
-The act's start is not the land table's first entry -- that is a chunk's
-bounding centre -- but the first zone of its camera file, `CAM0100S.BIN`: a
-64-byte header whose first word is the zone count, then 64-byte zones of a u16
-id, a u16 of flags, a float angle and the zone's position. Zone 0 lands at
-(6 421, -13, -2 016) once its z is mirrored into the land's frame, `--camera`
-ranks the shipped slice from that point, and the origin shift at the end of the
-build moves it to the world origin -- which is the `(0, 0)` `player_init()` is
-handed.
+The act's start comes from the game's own table. `src/stage/stage.c` has
+`static struct start_point sonic_starts[]`, which `stage_place_player` reads,
+and its `STAGE_BEACH` act 1 entry is **(-986.5, 1145, -2856), ang_y 0x4000** --
+a quarter turn, 64 in this build's 256 to the circle. Earlier builds took the
+first zone of `CAM0100S.BIN` instead and mirrored its z to make it fit; that
+was wrong twice over, and the data said so: act 1's start sits on the 152-entry
+land's own corner (x -986 against -983, z -2 856 against -2 897), while that
+camera zone is at (6 352, 358, +1 149).
 
-**That start is a guess, not a confirmed one.** Following the camera zones
-means believing they share the land's frame, and they do not: the act's
-`SET0100S.BIN` placements span z -150..1 916 while the module's land chunks
-span z -2 897..-627, none of the 788 placements stands on the converted ground
-(93 do with their z negated, 222 at the best of a few hundred flip-plus-offset
-candidates, and no candidate aligns them properly). So the camera's zone 0 is
-plausible but unproven, and the set pieces the build places from those
-coordinates are landing in the wrong place. Settling it needs the module's own
-placement convention -- the decompilation's `modules/stg01/land*.c` and its
-stage entry code -- not more guessing from file extents.
+The reason is act numbering. The disc's files are zero-based: `SET0100S` is
+act 0's set and `CAM0100S` act 0's camera, and act 1's are `SET0101S` and
+`CAM0101S`. The land table this build converts is act 1's -- the decompilation
+agrees, `beach_act1_land` is 152 entries and is the table with clip 2 000 --
+so pairing it with act 0's set and act 0's camera put two different parts of
+the stage in one frame, which is why nothing lined up no matter how the axes
+were flipped. Act 1's own set is the same shape as its land: 989 placements
+spanning x -1 025..7 141 and z -2 986..0, and **915 of them stand on the
+converted ground** (the rest are gulls, spray, water and markers, which are not
+meant to). Act 0's set scores 0 of 788 against the same ground.
 
 `--verify` re-parses the archive and cross-checks collision against the drawn
 surface: every drawn triangle must have a collision twin with the same
@@ -354,6 +354,13 @@ renderer), the frame counter sits at **19.9 fps** with the emulator itself at
 full speed: three vblanks a frame, where 30 fps is two. Two changes got it there
 from 12 -- the draw distance came down from 5 000 units to the disc's own
 2 000-unit clip, and the collision grid from 512-unit cells (38 m) to 128 (9 m).
+
+Distance culling cannot be the answer, and the numbers say why. The converter
+already ships only the triangles nearest the start, so of what is in the
+archive almost all of it is inside *any* far plane the draw could pick: the
+act's full 16 361 triangles thin out with distance (623 within 400 units,
+1 665 within 900, 3 402 within 2 000), but the shipped 2 988 are the near ones
+by construction.
 
 The vblank that is still missing is the land draw and nothing else: with the
 `level_draw` call removed the same build logs **29.9 fps**. It is *not*

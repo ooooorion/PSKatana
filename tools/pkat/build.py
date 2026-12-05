@@ -42,25 +42,28 @@ ARCHIVE = "pskatana.pka"
 ARCHIVE_LIMIT = 320 * 1024
 
 
-def camera_start(path):
-    """The act's start position, out of the first zone of its camera file.
+# Where Emerald Coast begins: the decompilation's own start table, the
+# `sonic_starts` array in src/stage/stage.c, which stage_place_player reads.
+# Its STAGE_BEACH entries are the three acts, indexed the way the disc's files
+# are (SET0100S is act 0, SET0101S is act 1). The act this build ships is act
+# 1: its land is the 152-entry `beach_act1_land` in modules/stg01/land1.c, and
+# its set file is SET0101S.BIN -- act 1's start point sits on that land's own
+# corner (x -986 against the land's -983, z -2 856 against -2 897), which is
+# what a correct pairing looks like. Act 0's start is near the origin and its
+# set spans z -150..1 916, none of which is on act 1's land at all.
+BEACH_ACTS = {
+    0: (-9.0, 16.0, 4.0),
+    1: (-986.5, 1145.0, -2856.0),
+    2: (5815.0, 5.0, 1136.0),
+}
+BEACH_ACT = 1
+# 0x4000, a quarter turn, in this build's 256 units to the circle.
+BEACH_START_ANGLE = 64
 
-    CAM0100S.BIN is a 64 byte header whose first word is the zone count, then
-    64 byte zones (its 6 272 bytes are 64 + 97 * 64): a u16 id, a u16 of flags,
-    a float angle, the zone's NJS_VECTOR position and ten more floats of aim and
-    size. The camera data is mirrored in z against the land's own objects -- the
-    act's chunks sit at z -2 897..-627 and this zone at +1 149 -- so z is
-    negated to put both in one frame.
-    """
-    with open(path, "rb") as handle:
-        data = handle.read()
-    if len(data) < 128:
-        raise ValueError(f"{path} is too short to be a camera file")
-    count = struct.unpack_from("<I", data, 0)[0]
-    if count < 1 or 64 + count * 64 > len(data):
-        raise ValueError(f"{path} claims {count} camera zones")
-    x, y, z, _size = struct.unpack_from("<4f", data, 64 + 8)
-    return (x, y, -z)
+
+def act_start(act=BEACH_ACT):
+    """The act's start point, as the game itself places the player."""
+    return BEACH_ACTS[act]
 
 
 def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
@@ -93,14 +96,11 @@ def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
         f"{c.count} entries at {c.address:#010x} (clip {c.clip:.0f})"
         for c in module.land_tables())
 
-    # Where the act begins. The land table's first entry is a chunk's bounding
-    # centre, which is not the same thing: act 1 starts at the camera file's
-    # first zone, so the land slice is ranked from there and the origin shift
-    # puts that point at the world origin, where the player spawns. Without a
-    # camera file the first chunk is the fallback.
-    spawn = camera_start(camera_path) if camera_path else None
-    if spawn is None:
-        spawn = module.entry(table.entries).center
+    # Where the act begins: the start point the game's own table gives, not a
+    # chunk's bounding centre and not a camera zone. The land slice is ranked
+    # from it and the origin shift puts that point at the world origin, which
+    # is where the player spawns.
+    spawn = act_start()
     converted = land.convert(module, table=table, pages=pages, budget=budget,
                              near=spawn, far=far)
 
@@ -210,10 +210,9 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
         report = (converted.report() + props_report
                   + "\n  " + "\n  ".join(page_lines)
                   + f"\n  land tables in the module: {candidates}"
-                  + "\n  " + (f"act start from {os.path.basename(camera_path)} "
-                              f"zone 0 at ({spawn[0]:.0f}, {spawn[1]:.0f}, "
-                              f"{spawn[2]:.0f})" if camera_path else
-                              "act start: the land table's first chunk")
+                  + "\n  " + (f"act {BEACH_ACT} start from the game's start "
+                              f"table at ({spawn[0]:.1f}, {spawn[1]:.1f}, "
+                              f"{spawn[2]:.1f}), facing {BEACH_START_ANGLE}")
                   + f"\n  origin shifted by ({-spawn[0]:.0f}, {-spawn[2]:.0f}) "
                     f"so the player spawns at the act's start")
     elif obj_path:
@@ -408,11 +407,9 @@ def main(argv=None):
     parser.add_argument("--character",
                         help="a character OBJ to convert into SONIC.GMD "
                              "(models/championshipsonic/Sonic.obj)")
-    parser.add_argument("--camera",
-                        help="the act's camera file (CAM0100S.BIN); its first "
-                             "zone is where the act starts, so that is where "
-                             "the land slice, the set pieces and the player's "
-                             "spawn go")
+    parser.add_argument("--act", type=int, default=BEACH_ACT,
+                        help="which Emerald Coast act's start point to build "
+                             "from (default 1: beach_act1_land, SET0101S)")
     parser.add_argument("--obj", help="optional OBJ to use as the stage mesh")
     parser.add_argument("--ground-texture",
                         help="PVM/PVR to take the ground page from")
@@ -429,8 +426,7 @@ def main(argv=None):
                         args.module_prs, args.pvm, args.pvm_prs,
                         table_address, args.triangles, args.far, args.pages,
                         args.set_files, args.props_pvm, args.props,
-                        args.props_far, args.props_report, args.character,
-                        args.camera)
+                        args.props_far, args.props_report, args.character)
     print(f"{info['tris']} tris, {info['verts']} verts, "
           f"{info['col_tris']} collision tris, grid {info['grid'][0]}x{info['grid'][1]}")
     print(f"wrote {info['path']} ({info['size']} bytes)")

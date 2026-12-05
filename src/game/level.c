@@ -194,10 +194,19 @@ int level_draw(const MATRIX *view, int32_t px, int32_t pz) {
 		if (render_free() < HUD_RESERVE)
 			break;
 
-		/* View-space Z of the centroid: anything at or behind the camera is
-		 * skipped before the GTE sees it. */
-		vz = fp_mul(view->m[2][0], cx) + fp_mul(view->m[2][1], v0->y) +
-		     fp_mul(view->m[2][2], cz) + view->t[2];
+		/* View-space Z of the centroid, as RTPT would compute it: the rotation
+		 * row is Q12 and has to come back down before the translation is added.
+		 * Without that shift the two scales mixed and the test meant nothing,
+		 * so triangles behind the camera went to the GTE anyway.
+		 *
+		 * The products are 32-bit on purpose. fp_mul promotes to 64 bits, and
+		 * three of those per candidate was most of the land draw's cost; a
+		 * matrix entry is at most 4096 and a coordinate at most 8 245 in this
+		 * act, so the largest product here is 33.8 million and 32 bits hold
+		 * it with room to spare. */
+		vz = ((int32_t)view->m[2][0] * cx + (int32_t)view->m[2][1] * v0->y +
+		      (int32_t)view->m[2][2] * cz) >> FP_SHIFT;
+		vz += view->t[2];
 		if (vz < 64)
 			continue;
 

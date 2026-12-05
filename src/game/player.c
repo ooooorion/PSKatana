@@ -269,7 +269,7 @@ void player_init(Player *p, int32_t x, int32_t z) {
 	p->vel.vx = 0;
 	p->vel.vy = 0;
 	p->vel.vz = 0;
-	p->yaw = 0;
+	p->yaw = ACT_START_YAW;
 	p->grounded = 1;
 	p->normal.vx = 0;
 	p->normal.vy = (int16_t)FP_ONE;

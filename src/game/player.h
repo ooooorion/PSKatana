@@ -25,6 +25,11 @@
 #define WORLD_SCALE 16
 #define SCALED(v)   ((v) / WORLD_SCALE)
 
+/* The heading the act starts the player at. The decompilation's start table
+ * (src/stage/stage.c's sonic_starts) gives STAGE_BEACH act 1 an ang_y of
+ * 0x4000 -- a quarter turn, which is 64 in this build's 256 to the circle. */
+#define ACT_START_YAW 64
+
 /* Player states. These follow the decomposition's submodes closely enough to
  * be transliterated when the rest of the character logic is brought over. */
 enum PlayerState {
