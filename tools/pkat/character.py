@@ -8,11 +8,13 @@ The two low-poly Sonics in `models/` are different things:
 * `models/championshipsonic/Sonic.obj` is the full standing character, already
   assembled in world space (feet at y = 0, facing +z), split into named groups.
 
-So this takes the standing model and keeps only the parts the player needs:
-torso, one head, one pair of fists, shoes, and the limb segments. That is 1 298
-of the file's 5 838 triangles -- the rest is the spin ball, five extra facial
-expressions and four extra hand poses, none of which the stage can afford while
-it is drawing 2 400 of its own triangles.
+This takes the standing model and keeps the parts the player needs: torso, one
+head, one pair of fists, shoes and the limb segments (1 298 triangles), plus the
+file's own spin ball (960), which is what a roll draws. The five extra facial
+expressions and four extra hand poses stay out: they sit in the same place as
+the default head and fists, so they are alternative poses, not extra geometry,
+and drawing one of each is all the frame can show. Together the two meshes are
+2 258 of the file's 5 838 triangles.
 
 Two details are worth stating because they are not obvious from the file:
 
@@ -39,8 +41,11 @@ FLAT_PAGE = 0xFFFF
 
 PAGE = 64
 
-# The parts of the file that make a standing Sonic. Everything else is either
-# the spin ball or an alternative face/hand pose.
+# The asset names inside the archive. player.c looks these up by name.
+CHARACTER_NAME = "SONIC.GMD"
+BALL_NAME = "SONICBALL.GMD"
+
+# The parts of the file that make a standing Sonic.
 GROUPS = (
     "torso",
     "head_default",
@@ -52,6 +57,10 @@ GROUPS = (
     "foot_L", "foot_R",
 )
 
+# The curled ball the player rolls as. It is a separate group in the same file;
+# replacing the standing mesh with it costs 338 fewer triangles in a roll.
+BALL_GROUP = "ball"
+
 PALETTE_PAGE = "sonic-palette"
 PALETTE_GRID = 4                      # 4x4 patches of 16x16 texels
 
@@ -61,7 +70,6 @@ class ObjError(Exception):
 
 
 # -- reading the model -----------------------------------------------------
-
 
 def _materials(mtl_path):
     """material name -> map_Kd path."""
@@ -129,15 +137,20 @@ def load(path=DEFAULT_OBJ, groups=GROUPS):
     return triangles
 
 
-def _normalise(triangles, height=BODY_HEIGHT):
-    """Centre in x/z, drop the feet onto y = 0, and scale to the body height."""
+def _normalise(triangles, height=BODY_HEIGHT, scale=None):
+    """Centre in x/z, drop the feet onto y = 0, and scale to the body height.
+
+    `scale` overrides the scale derived from `height`, which is how the ball
+    keeps the body's proportions instead of being stretched on its own.
+    """
     ys = [p[1] for tri, _uv, _m in triangles for p in tri]
     xs = [p[0] for tri, _uv, _m in triangles for p in tri]
     zs = [p[2] for tri, _uv, _m in triangles for p in tri]
     span = max(ys) - min(ys)
     if span <= 0:
         raise ObjError("the model has no height")
-    scale = height / span
+    if scale is None:
+        scale = height / span
     cx = (min(xs) + max(xs)) / 2.0
     cz = (min(zs) + max(zs)) / 2.0
     lo = min(ys)
@@ -150,7 +163,6 @@ def _normalise(triangles, height=BODY_HEIGHT):
 
 
 # -- texture pages ---------------------------------------------------------
-
 
 def _page_pixels(path):
     from PIL import Image
@@ -182,23 +194,31 @@ def _patch_uv(index):
 
 # -- conversion ------------------------------------------------------------
 
-
 def build(path=DEFAULT_OBJ, height=BODY_HEIGHT):
-    """Convert to a (Mesh, page names, page images, report lines).
+    """Convert to (parts, page names, page images, report lines).
 
-    Page indices in the mesh are relative to the returned name list; the caller
-    appends those names to the stage's own page namespace and offsets the
-    triangles, so the character and the stage share one .ptx.
+    `parts` is [(asset name, Mesh)]: the standing body first, then the ball if
+    the file has one. Page indices in each mesh are relative to the returned
+    name list; the caller appends those names to the stage's own page namespace
+    and offsets the triangles, so the character and the stage share one .ptx.
     """
-    triangles = load(path)
-    triangles, scale = _normalise(triangles, height)
+    body = load(path)
+    body, scale = _normalise(body, height)
+
+    parts_in = [(CHARACTER_NAME, body)]
+    try:
+        ball, _ = _normalise(load(path, groups=(BALL_GROUP,)), height,
+                             scale=scale)
+    except ObjError:
+        pass
+    else:
+        parts_in.append((BALL_NAME, ball))
 
     directory = os.path.dirname(os.path.abspath(path))
     materials = _materials(os.path.splitext(path)[0] + ".mtl")
 
     page_names = []
     page_images = {}
-    built_verts = []
     flat_colours = []
     flat_index = {}
     flat_pages = {}
@@ -230,28 +250,32 @@ def build(path=DEFAULT_OBJ, height=BODY_HEIGHT):
         flat_pages[material] = name
         return name
 
-    # Pages are collected as materials are met, so a triangle's page index is
-    # only known once the whole file is read: build the triangles with their
-    # page *name* and resolve the index at the end.
-    built = []
-    index_of = {}
-    for points, uvs, material in triangles:
-        page_name = register(material)
-        if page_name == FLAT_PAGE:
-            uv = tuple(_patch_uv(flat_index[material]) for _ in range(3))
-        else:
-            uv = tuple((min(PAGE - 1, max(0, int(round(u * PAGE)))),
-                        min(PAGE - 1, max(0, int(round((1.0 - v) * PAGE)))))
-                       for u, v in uvs)
-        corners = []
-        for point in points:
-            key = (round(point[0], 3), round(point[1], 3), round(point[2], 3))
-            if key not in index_of:
-                index_of[key] = len(built_verts)
-                built_verts.append((int(round(point[0])), int(round(point[1])),
-                                    int(round(point[2]))))
-            corners.append(index_of[key])
-        built.append((corners, uv, page_name))
+    def convert(triangles):
+        """One mesh: weld its own vertices, resolve page *names*."""
+        verts = []
+        index_of = {}
+        built = []
+        for points, uvs, material in triangles:
+            page_name = register(material)
+            if page_name == FLAT_PAGE:
+                uv = tuple(_patch_uv(flat_index[material]) for _ in range(3))
+            else:
+                uv = tuple((min(PAGE - 1, max(0, int(round(u * PAGE)))),
+                            min(PAGE - 1, max(0, int(round((1.0 - v) * PAGE)))))
+                           for u, v in uvs)
+            corners = []
+            for point in points:
+                key = (round(point[0], 3), round(point[1], 3),
+                       round(point[2], 3))
+                if key not in index_of:
+                    index_of[key] = len(verts)
+                    verts.append((int(round(point[0])), int(round(point[1])),
+                                  int(round(point[2]))))
+                corners.append(index_of[key])
+            built.append((corners, uv, page_name))
+        return verts, built
+
+    converted = [(name, *convert(triangles)) for name, triangles in parts_in]
 
     if flat_colours:
         page_images[PALETTE_PAGE] = (PAGE, PAGE, _palette_pixels(flat_colours))
@@ -260,19 +284,33 @@ def build(path=DEFAULT_OBJ, height=BODY_HEIGHT):
         page_names = [name for name in page_names if name in page_images]
     order = {name: index for index, name in enumerate(page_names)}
 
-    model = mesh.Mesh()
-    model.verts = built_verts
-    for corners, uv, page_name in built:
-        model.tri(corners[0], corners[1], corners[2], (255, 255, 255), uv,
-                  mesh.TRI_FLAGS_NONE, order[page_name])
+    parts = []
+    lines = []
+    for name, verts, built in converted:
+        model = mesh.Mesh()
+        model.verts = verts
+        for corners, uv, page_name in built:
+            model.tri(corners[0], corners[1], corners[2], (255, 255, 255), uv,
+                      mesh.TRI_FLAGS_NONE, order[page_name])
+        parts.append((name, model))
 
-    pages = {name: page_images[name] for name in page_names}
-    lines = [
-        f"Sonic: {len(model)} triangles, {len(model.verts)} vertices, "
-        f"{len(mesh.write_gmd(model))} bytes, "
-        f"scaled x{scale:.1f} to {height:.0f} units tall, facing +z",
+        if len(parts) == 1:
+            lines.append(
+                f"Sonic: {len(model)} triangles, {len(model.verts)} vertices, "
+                f"{len(mesh.write_gmd(model))} bytes, "
+                f"scaled x{scale:.1f} to {height:.0f} units tall, facing +z")
+        else:
+            low = min(v[1] for v in model.verts)
+            high = max(v[1] for v in model.verts)
+            lines.append(
+                f"  ball {name}: {len(model)} triangles, "
+                f"{len(mesh.write_gmd(model))} bytes, "
+                f"{high - low} units across, sits on y = {low}")
+
+    lines.append(
         f"  {len(page_names)} pages: {', '.join(page_names)}"
         + (f", {len(flat_colours)} solid materials share {PALETTE_PAGE}"
-           if flat_colours else ""),
-    ]
-    return model, page_names, pages, lines
+           if flat_colours else ""))
+
+    pages = {name: page_images[name] for name in page_names}
+    return parts, page_names, pages, lines

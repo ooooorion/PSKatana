@@ -101,10 +101,11 @@ if(PSKatana_STAGE AND EXISTS "${PSKatana_STAGE_MODULE}" AND PSKatana_STAGE_PVMS)
 	endif()
 
 	# The player's mesh. The Sonic The Fighters model in models/championshipsonic
-	# is the standing character at 1 298 triangles; tools/pkat/character.py keeps
-	# only the parts the game needs and gives the flat-colour materials one
-	# shared palette page. Its pages go into the stage's .ptx, so the frame is
-	# still one texture upload.
+	# gives the standing character (1 298 triangles) and its own spin ball (960),
+	# which a roll draws; tools/pkat/character.py keeps the alternative face and
+	# hand poses out and gives the flat-colour materials one shared palette page.
+	# Its pages go into the stage's .ptx, so the frame is still one texture
+	# upload.
 	set(PSKatana_CHARACTER
 		"${CMAKE_CURRENT_SOURCE_DIR}/models/championshipsonic/Sonic.obj")
 	if(EXISTS "${PSKatana_CHARACTER}")

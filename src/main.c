@@ -45,8 +45,8 @@ static void format_hud(int tris) {
 	sprintf(g_hud[1], "%s TRIS %d/%d", player_state_name(&g_player), tris,
 	        level_triangle_count());
 	sprintf(g_hud[2], "POS %d %d %d", g_player.pos.vx, g_player.pos.vy, g_player.pos.vz);
-	sprintf(g_hud[3], "STAGE %dB SONIC %d", asset_bytes_used(),
-	        player_model_count());
+	sprintf(g_hud[3], "STAGE %dB SONIC %d BALL %d", asset_bytes_used(),
+	        player_model_count(), player_ball_count());
 }
 
 static void draw_hud(void) {

@@ -66,12 +66,16 @@ static SVECTOR model_verts[MODEL_VERTS];
 static MeshTri model_tris[MODEL_TRIS];
 static Mesh    model;
 
-/* The standing character: SONIC.GMD, converted from the Sonic The Fighters
- * model by tools/pkat/character.py. Its vertices and triangles are already
- * SVECTORs and MeshTris, so it is drawn straight out of the archive buffer
- * with no copy. The boxes above are only what stands in if it is missing. */
+/* The character: SONIC.GMD and SONICBALL.GMD, converted from the Sonic The
+ * Fighters model by tools/pkat/character.py. Their vertices and triangles are
+ * already SVECTORs and MeshTris, so they are drawn straight out of the archive
+ * buffer with no copy. The boxes above are only what stands in if it is
+ * missing. The ball is the model file's own curled-up group, and it is 338
+ * triangles cheaper than the standing mesh, so a roll costs less than running. */
 static Mesh    sonic;
 static int     sonic_loaded;
+static Mesh    sonic_ball;
+static int     ball_loaded;
 
 /* --- ground frame ------------------------------------------------------- */
 
@@ -202,8 +206,9 @@ static void build_model(int32_t anim, int32_t speed, int32_t airborne) {
 
 /* --- the character mesh -------------------------------------------------- */
 
-int player_model_load(void) {
-	const uint8_t *data = (const uint8_t *)asset_get("SONIC.GMD", 0);
+/* Bind one .gmd out of the archive as a mesh, in place. */
+static int load_mesh(const char *name, Mesh *out) {
+	const uint8_t *data = (const uint8_t *)asset_get(name, 0);
 	uint32_t verts, tris;
 
 	if (!data)
@@ -218,16 +223,25 @@ int player_model_load(void) {
 	if (!verts || !tris)
 		return 0;
 
-	sonic.verts = (const SVECTOR *)(data + 12);
-	sonic.vert_count = (int)verts;
-	sonic.tris = (const MeshTri *)(data + 12 + verts * 8);
-	sonic.tri_count = (int)tris;
-	sonic_loaded = 1;
+	out->verts = (const SVECTOR *)(data + 12);
+	out->vert_count = (int)verts;
+	out->tris = (const MeshTri *)(data + 12 + verts * 8);
+	out->tri_count = (int)tris;
 	return 1;
+}
+
+int player_model_load(void) {
+	sonic_loaded = load_mesh("SONIC.GMD", &sonic);
+	ball_loaded  = load_mesh("SONICBALL.GMD", &sonic_ball);
+	return sonic_loaded;
 }
 
 int player_model_count(void) {
 	return sonic_loaded ? sonic.tri_count : 0;
+}
+
+int player_ball_count(void) {
+	return ball_loaded ? sonic_ball.tri_count : 0;
 }
 
 /* --- lifecycle ---------------------------------------------------------- */
@@ -550,7 +564,9 @@ int player_draw(const Player *p, const MATRIX *view) {
 
 	/* The model faces +z and stands on y = 0, which is the same frame the
 	 * player step and the collision work in: no pivot correction needed. */
-	if (sonic_loaded) {
+	if (ball_loaded && (p->state == PLAYER_ROLL || p->state == PLAYER_SPINDASH)) {
+		m = &sonic_ball;
+	} else if (sonic_loaded) {
 		m = &sonic;
 	} else {
 		build_model(p->anim, speed_of(&p->vel), !p->grounded);

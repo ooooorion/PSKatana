@@ -51,5 +51,8 @@ int  player_draw(const Player *p, const MATRIX *view);
  * placeholder in use when SONIC.GMD is not there. */
 int  player_model_load(void);
 int  player_model_count(void);
+/* Triangles in the spin ball, drawn in place of the standing mesh while
+ * rolling. Zero when the archive did not carry one. */
+int  player_ball_count(void);
 
 const char *player_state_name(const Player *p);

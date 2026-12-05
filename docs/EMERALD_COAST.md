@@ -111,17 +111,24 @@ because only one of them is a standing character:
 | Folder | What it is | Triangles |
 |---|---|---|
 | `models/jamsonic` | the Saturn model **curled into a spin ball** | 635, 264 of them the ball |
-| `models/championshipsonic` | Sonic The Fighters, standing, assembled in world space | 5 838, 1 298 of them the character |
+| `models/championshipsonic` | Sonic The Fighters, standing, assembled in world space | 5 838, 2 258 of them shipped |
 
-So the character is the second one, and `tools/pkat/character.py` keeps only the
+So the character is the second one, and `tools/pkat/character.py` keeps the
 parts the player sees: torso, `head_default`, one pair of fists, both shoes and
-the limb segments. That is **1 298 triangles and 704 welded vertices, 31 604
-bytes of geometry**; the rest of the file is the spin ball, five extra faces and
-four extra hand poses, which a 30 fps frame with 2 400 stage triangles cannot
-pay for.
+the limb segments (**1 298 triangles**, 704 welded vertices, 31 604 bytes), plus
+the file's own spin ball (`ball`, **960 triangles**, 482 vertices, 23 068
+bytes), which is what a roll draws -- and it is 338 triangles cheaper than
+standing, so a roll costs less of the frame than a run.
+
+What stays out is the five extra faces and four extra hand poses (3 580
+triangles). They are not missing geometry: each one occupies the same space as
+`head_default` or `hand_fist`, so they are alternative poses to swap in, not
+parts to draw at the same time. Swapping one costs 338--460 bytes of texture
+page, which the stage's VRAM cannot spare for a pose the player never sees.
 
 Its textures collapse to **4 pages**: `Colors.PNG` (the flat-colour atlas over
-the whole body), `Tex001` (shoes), `TexEye001` and `TexMouth001`. The Materials
+the whole body and the ball), `Tex001` (shoes), `TexEye001` and `TexMouth001`.
+The ball adds none: it is drawn entirely from the shared colour page. The Materials
 whose `map_Kd` is missing share one 64x64 palette page of solid patches, so a
 flat-coloured part costs colour space inside a page the character already needs
 instead of a page of its own. The character's pages go into the stage's `.ptx`
@@ -136,8 +143,9 @@ the OBJ itself and leaves +z alone rather than going through `mesh.load_obj`,
 which negates z.
 
 `tools/pkat/build.py --character models/championshipsonic/Sonic.obj` adds
-`SONIC.GMD` to the archive and appends its pages to the stage's; without the
-flag the archive is the stage alone and the 9 boxes in `player.c` still stand in.
+`SONIC.GMD` and `SONICBALL.GMD` to the archive and appends their pages to the
+stage's; without the flag the archive is the stage alone and the 9 boxes in
+`player.c` still stand in.
 
 ### Sonic's model -- 3 LODs, baked light
 
@@ -264,7 +272,7 @@ triangle budget is met. Measured, act 1:
 | chunks in the act | 152 |
 | triangles in the act | 15 771 |
 | triangles shipped | 2 994 (26 chunks) |
-| archive | 256 720 bytes of `ARCHIVE_LIMIT` 327 680 |
+| archive | 279 812 bytes of `ARCHIVE_LIMIT` 327 680 |
 | collision | 2 322 triangles, 5x4 grid of 512-unit cells |
 | sliver triangles | 118 drawn, not collided (zero XZ footprint) |
 
@@ -291,7 +299,7 @@ brute-force search over all ground triangles does. It agrees to 0.00 units.
 |---|---|---|
 | Land, nearest 2 chunks | 700 | GTE `RTPT` + `AVSZ3`, sorted |
 | Set pieces in view | 250 | rigid, no skinning |
-| Sonic | 1 298 (one mesh, one matrix) | GTE `RTPT` + `AVSZ3`, sorted |
+| Sonic | 1 298 standing, 960 rolling (one mesh, one matrix) | GTE `RTPT` + `AVSZ3`, sorted |
 | Rings / badniks | 100 | -- |
 | **Total** | **~1950** | ~3 000 GTE transforms |
 
@@ -301,8 +309,8 @@ buffer -- 2 200 `POLY_GT3` -- and three rules keep the frame inside it, because
 what is drawn here is not what was planned: the act ships 2 994 land triangles
 and most of them are within the 5 000-unit far plane.
 
-1. Sonic is submitted first (`player_draw`), so his 1 298 triangles always fit;
-   the stage cannot starve the player.
+1. Sonic is submitted first (`player_draw`), so his 1 298 triangles (960 in a
+   roll) always fit; the stage cannot starve the player.
 2. The land is stored nearest-chunk-first (`land.convert` ranks chunks by
    distance from the start), and `level_draw` stops when fewer than 8 KB are
    left for the HUD. The furthest chunks drop out first, which is the same
@@ -340,10 +348,12 @@ only acceptance test available on this machine.
    reads `NJS_OBJECT`/`NJS_MODEL`/`NJS_MESHSET`/`NJS_MATERIAL` straight out of
    the flat block and `tools/pkat/land.py` emits `.gmd` + `.col` per chunk.
 4. ~~**Sonic.**~~ Done with the Sonic The Fighters model rather than SA1's own:
-   `tools/pkat/character.py` keeps 1 298 of its 5 838 triangles, the parts the
-   player sees, at 704 vertices and 31 604 bytes. The 9 boxes in `player.c`
-   remain as what stands in when `SONIC.GMD` is not in the archive. What is
-   still open is animation: he stands and runs as one rigid mesh.
+   `tools/pkat/character.py` keeps 1 298 of its 5 838 triangles for the body and
+   the 960-triangle `ball` group for a roll -- 2 258 in all, at 1 186 vertices
+   and 54 672 bytes -- and `SONICBALL.GMD` is what `player_draw` picks in
+   `PLAYER_ROLL`/`PLAYER_SPINDASH`. The 9 boxes in `player.c` remain as what
+   stands in when `SONIC.GMD` is not in the archive. What is still open is
+   animation: he stands and runs as one rigid mesh, with no limb movement.
 5. **Animations.** Parse `S_MOT.PRS` into the keyframe format above, bring over
    the action table's play speeds, replace `build_model()`'s boxes. (~3 days)
 6. **Physics.** Derive the unit scale, port `PLAYER_TOP_SPEED` and the named

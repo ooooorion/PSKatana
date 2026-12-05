@@ -31,6 +31,7 @@ STAGE_COL = "LEVEL.COL"
 GROUND_TIM = "GROUND.TIM"
 LAND_PTX = "LAND.PTX"
 CHARACTER_MESH = "SONIC.GMD"
+BALL_MESH = "SONICBALL.GMD"
 ARCHIVE = "pskatana.pka"
 
 # The runtime loads the whole archive into one buffer, so keep it honest: this
@@ -122,19 +123,20 @@ def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
     # The player's own mesh shares the stage's page namespace and its .ptx, so
     # one upload covers the frame; merging here keeps the two from drifting
     # into different VRAM layouts.
-    character = None
+    character = []
     if character_path:
-        model, char_pages, char_images, char_lines = character_module.build(
+        parts, char_pages, char_images, char_lines = character_module.build(
             character_path)
         base = len(converted.page_names)
         for name in char_pages:
             converted.page_names.append(name)
             converted.page_counts.append(0)
             pages[name] = char_images[name]
-        model.tris = [tri[:6] + (tri[6] + base,) for tri in model.tris]
-        for tri in model.tris:
-            converted.page_counts[tri[6]] += 1
-        character = model
+        for _asset, model in parts:
+            model.tris = [tri[:6] + (tri[6] + base,) for tri in model.tris]
+            for tri in model.tris:
+                converted.page_counts[tri[6]] += 1
+        character = parts
         props_report += "\n" + "\n".join(char_lines)
 
     shift = (-round(spawn[0]), 0.0, -round(spawn[2]))
@@ -162,7 +164,7 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
     report = None
     tex = None
     texture_entry = GROUND_TIM
-    character = None
+    character = []
     if module_path:
         (converted, pages, spawn, candidates, props_report,
          character) = land_assets(
@@ -174,7 +176,7 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
         texture_entry = LAND_PTX
         tim_bytes, page_lines = atlas.build(
             pages, converted, limit=page_limit,
-            extras=[character] if character is not None else ())
+            extras=[model for _name, model in character])
         report = (converted.report() + props_report
                   + "\n  " + "\n  ".join(page_lines)
                   + f"\n  land tables in the module: {candidates}"
@@ -208,8 +210,8 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
         (STAGE_COL, collision.write_col(world)),
         (texture_entry, tim_bytes),
     ]
-    if character is not None:
-        entries.append((CHARACTER_MESH, mesh.write_gmd(character)))
+    for name, model in character:
+        entries.append((name, mesh.write_gmd(model)))
     if report:
         print(report)
     archive = pack.write_pka(entries)
@@ -236,7 +238,7 @@ def verify(path):
 
     order, entries = pack.read_pka(data)
     print(f"archive {path}: {len(data)} bytes, {len(order)} entries")
-    assert len(entries) in (3, 4), f"unexpected asset count {len(entries)}"
+    assert len(entries) in (3, 4, 5), f"unexpected asset count {len(entries)}"
 
     verts, tris = mesh.read_gmd(entries[STAGE_MESH])
     print(f"  {STAGE_MESH:10s} {len(verts):6d} verts {len(tris):6d} tris")
@@ -290,7 +292,29 @@ def verify(path):
                             f"not in the file")
         textured = sum(1 for tri in ctris if tri[13] != 0xFFFF)
         assert textured >= len(ctris) - 1, (
-            f"{len(ctris) - textured} character triangles are untextured")
+            f"{len(ctris) - textured} character triangles are untextured"
+        )
+
+    if BALL_MESH in entries:
+        bverts, btris = mesh.read_gmd(entries[BALL_MESH])
+        print(f"  {BALL_MESH:10s} {len(bverts):6d} verts {len(btris):6d} tris")
+        assert len(btris) > 0, "the spin ball has no triangles"
+        # The ball is drawn in the player's frame too: centred on the player's
+        # own axis (so it spins about its middle) and sitting on y = 0, or it
+        # floats or sinks while rolling.
+        xs = [v[0] for v in bverts]
+        ys = [v[1] for v in bverts]
+        zs = [v[2] for v in bverts]
+        assert abs(min(xs) + max(xs)) <= 6, (
+            f"the ball is {min(xs)}..{max(xs)} in x, not centred")
+        assert abs(min(zs) + max(zs)) <= 6, (
+            f"the ball is {min(zs)}..{max(zs)} in z, not centred")
+        assert -4 <= min(ys) <= 4, f"the ball's lowest point is y {min(ys)}"
+        assert 60 <= max(ys) - min(ys) <= 200, (
+            f"the ball is {max(ys) - min(ys)} units across")
+        stray = sum(1 for tri in btris if tri[13] >= page_count)
+        assert stray == 0, (f"{stray} ball triangles name a page that is "
+                            f"not in the file")
 
     assert len(data) <= ARCHIVE_LIMIT, (
         f"archive is {len(data)} bytes, over the {ARCHIVE_LIMIT} byte RAM budget"
