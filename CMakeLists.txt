@@ -75,6 +75,13 @@ set(PSKatana_STAGE_ARGS   )
 # The act's land names textures from all three of the stage's PVMs: ocean,
 # rock and structure pages live in BEACH02 and BEACH03 as well as BEACH01.
 file(GLOB PSKatana_STAGE_PVMS "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/BEACH0[0-9].PRS.raw")
+
+# The set pieces are placed by the act's set files and drawn with the stage's
+# object texlist, whose pages are OBJ_BEACH.PRS -- not any of the three PVMs
+# the land uses. Without them the stage still converts, land only.
+set(PSKatana_STAGE_PROPS_PVM "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/OBJ_BEACH.PRS.raw")
+file(GLOB PSKatana_STAGE_SETS "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/SET0*S.BIN")
+
 if(PSKatana_STAGE AND EXISTS "${PSKatana_STAGE_MODULE}" AND PSKatana_STAGE_PVMS)
 	list(APPEND PSKatana_STAGE_ARGS --module "${PSKatana_STAGE_MODULE}")
 	foreach(PVM IN LISTS PSKatana_STAGE_PVMS)
@@ -82,6 +89,30 @@ if(PSKatana_STAGE AND EXISTS "${PSKatana_STAGE_MODULE}" AND PSKatana_STAGE_PVMS)
 	endforeach()
 	message(STATUS "Stage: Emerald Coast from ${PSKatana_STAGE_MODULE}")
 	message(STATUS "Textures: ${PSKatana_STAGE_PVMS}")
+	if(EXISTS "${PSKatana_STAGE_PROPS_PVM}" AND PSKatana_STAGE_SETS)
+		list(APPEND PSKatana_STAGE_ARGS
+			--props-pvm "${PSKatana_STAGE_PROPS_PVM}")
+		foreach(SET IN LISTS PSKatana_STAGE_SETS)
+			list(APPEND PSKatana_STAGE_ARGS --set "${SET}")
+		endforeach()
+		message(STATUS "Set pieces: ${PSKatana_STAGE_SETS}")
+	else()
+		message(STATUS "Set pieces: none (no OBJ_BEACH.PRS or SET0*S.BIN in .tmp/)")
+	endif()
+
+	# The player's mesh. The Sonic The Fighters model in models/championshipsonic
+	# is the standing character at 1 298 triangles; tools/pkat/character.py keeps
+	# only the parts the game needs and gives the flat-colour materials one
+	# shared palette page. Its pages go into the stage's .ptx, so the frame is
+	# still one texture upload.
+	set(PSKatana_CHARACTER
+		"${CMAKE_CURRENT_SOURCE_DIR}/models/championshipsonic/Sonic.obj")
+	if(EXISTS "${PSKatana_CHARACTER}")
+		list(APPEND PSKatana_STAGE_ARGS --character "${PSKatana_CHARACTER}")
+		message(STATUS "Character: ${PSKatana_CHARACTER}")
+	else()
+		message(STATUS "Character: none (no models/championshipsonic/Sonic.obj)")
+	endif()
 else()
 	message(STATUS "Stage: procedural test level (no extracted data in .tmp/)")
 endif()

@@ -45,7 +45,8 @@ static void format_hud(int tris) {
 	sprintf(g_hud[1], "%s TRIS %d/%d", player_state_name(&g_player), tris,
 	        level_triangle_count());
 	sprintf(g_hud[2], "POS %d %d %d", g_player.pos.vx, g_player.pos.vy, g_player.pos.vz);
-	sprintf(g_hud[3], "STAGE %dB  HITS %d", asset_bytes_used(), g_player.impacts);
+	sprintf(g_hud[3], "STAGE %dB SONIC %d", asset_bytes_used(),
+	        player_model_count());
 }
 
 static void draw_hud(void) {
@@ -66,6 +67,8 @@ int main(void) {
 	g_boot_error = asset_init();
 	if (!g_boot_error)
 		g_boot_error = level_load();
+	if (!g_boot_error)
+		player_model_load();
 
 	if (!g_boot_error) {
 		player_init(&g_player, 0, 0);

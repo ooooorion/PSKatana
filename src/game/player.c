@@ -25,6 +25,8 @@
 
 #include "player.h"
 #include "mesh.h"
+#include "asset.h"
+#include "level.h"
 #include "collide.h"
 #include "camera.h"
 #include "../ps1/render.h"
@@ -63,6 +65,13 @@
 static SVECTOR model_verts[MODEL_VERTS];
 static MeshTri model_tris[MODEL_TRIS];
 static Mesh    model;
+
+/* The standing character: SONIC.GMD, converted from the Sonic The Fighters
+ * model by tools/pkat/character.py. Its vertices and triangles are already
+ * SVECTORs and MeshTris, so it is drawn straight out of the archive buffer
+ * with no copy. The boxes above are only what stands in if it is missing. */
+static Mesh    sonic;
+static int     sonic_loaded;
 
 /* --- ground frame ------------------------------------------------------- */
 
@@ -189,6 +198,36 @@ static void build_model(int32_t anim, int32_t speed, int32_t airborne) {
 	model.vert_count = vc;
 	model.tris = model_tris;
 	model.tri_count = tc;
+}
+
+/* --- the character mesh -------------------------------------------------- */
+
+int player_model_load(void) {
+	const uint8_t *data = (const uint8_t *)asset_get("SONIC.GMD", 0);
+	uint32_t verts, tris;
+
+	if (!data)
+		return 0;
+	if (data[0] != 'G' || data[1] != 'M' || data[2] != 'D' || data[3] != '2')
+		return 0;
+
+	verts = (uint32_t)data[4] | ((uint32_t)data[5] << 8) |
+	        ((uint32_t)data[6] << 16) | ((uint32_t)data[7] << 24);
+	tris  = (uint32_t)data[8] | ((uint32_t)data[9] << 8) |
+	        ((uint32_t)data[10] << 16) | ((uint32_t)data[11] << 24);
+	if (!verts || !tris)
+		return 0;
+
+	sonic.verts = (const SVECTOR *)(data + 12);
+	sonic.vert_count = (int)verts;
+	sonic.tris = (const MeshTri *)(data + 12 + verts * 8);
+	sonic.tri_count = (int)tris;
+	sonic_loaded = 1;
+	return 1;
+}
+
+int player_model_count(void) {
+	return sonic_loaded ? sonic.tri_count : 0;
 }
 
 /* --- lifecycle ---------------------------------------------------------- */
@@ -503,16 +542,23 @@ void player_update(Player *p, uint16_t buttons, int32_t cam_yaw) {
 int player_draw(const Player *p, const MATRIX *view) {
 	MATRIX object, mv;
 	VECTOR origin;
-	int32_t speed = speed_of(&p->vel);
-
-	build_model(p->anim, speed, !p->grounded);
+	const Mesh *m;
 
 	origin.vx = p->pos.vx;
 	origin.vy = p->pos.vy;
 	origin.vz = p->pos.vz;
 
+	/* The model faces +z and stands on y = 0, which is the same frame the
+	 * player step and the collision work in: no pivot correction needed. */
+	if (sonic_loaded) {
+		m = &sonic;
+	} else {
+		build_model(p->anim, speed_of(&p->vel), !p->grounded);
+		m = &model;
+	}
+
 	mtx_object_y(&object, p->yaw, &origin);
 	mtx_mul(&mv, view, &object);
 
-	return mesh_draw(&model, &mv);
+	return mesh_draw(m, &mv);
 }

@@ -17,7 +17,8 @@ import argparse
 import os
 import sys
 
-from . import atlas, collision, dctex, land, level, mesh, pack, selfcheck, tim
+from . import (atlas, character as character_module, collision, dctex, land,
+               level, mesh, pack, scenery, selfcheck, setpieces, tim)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "dcst"))
@@ -29,14 +30,20 @@ STAGE_MESH = "LEVEL.GMD"
 STAGE_COL = "LEVEL.COL"
 GROUND_TIM = "GROUND.TIM"
 LAND_PTX = "LAND.PTX"
+CHARACTER_MESH = "SONIC.GMD"
 ARCHIVE = "pskatana.pka"
 
-# The runtime loads the whole archive into one buffer, so keep it honest.
-ARCHIVE_LIMIT = 192 * 1024
+# The runtime loads the whole archive into one buffer, so keep it honest: this
+# is the slice that sits resident, not the whole act, whose land alone is 15 771
+# triangles. 320 KiB of the PS1's 2 MiB is a sixth of RAM for the entire stage
+# and the player, and it is one CD read at load time.
+ARCHIVE_LIMIT = 320 * 1024
 
 
 def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
-                table_address=None, budget=None, far=None):
+                table_address=None, budget=None, far=None, set_paths=(),
+                props_pvm=None, prop_budget=600, prop_far=1200.0,
+                props_verbose=False, character_path=None):
     """Convert Emerald Coast's module into (land, pages, spawn, tables)."""
     with open(module_path, "rb") as handle:
         data = handle.read()
@@ -84,9 +91,55 @@ def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
         if best is not None:
             spawn = best[1]
 
+    props_report = ""
+    if set_paths and props_pvm:
+        with open(props_pvm, "rb") as handle:
+            prop_texs = dctex.load(handle.read(), pvm_prs)
+        prop_names = []
+        for tex in prop_texs:
+            try:
+                width, height, pixels = dctex.pvm.decode(tex)
+            except dctex.pvm.PvmError:
+                continue
+            name = tex.name.lower()
+            prop_names.append(name)
+            pages.setdefault(name, (width, height, pixels))
+
+        placed = []
+        for path in set_paths:
+            placed.extend(setpieces.load(path))
+        kinds, _texlist = scenery.resolve(module, prop_names)
+        if props_verbose:
+            for kind in kinds:
+                model = (f"{kind.object:#010x} {kind.triangles:4d} tris"
+                         if kind.object else "--")
+                print(f"  kind {kind.id:2d} {kind.name:<12} {model}")
+        by_id = {kind.id: kind for kind in kinds}
+        props = scenery.convert(module, placed, by_id, converted, pages,
+                                near=spawn, far=prop_far, budget=prop_budget)
+        props_report = "\n" + props.report()
+
+    # The player's own mesh shares the stage's page namespace and its .ptx, so
+    # one upload covers the frame; merging here keeps the two from drifting
+    # into different VRAM layouts.
+    character = None
+    if character_path:
+        model, char_pages, char_images, char_lines = character_module.build(
+            character_path)
+        base = len(converted.page_names)
+        for name in char_pages:
+            converted.page_names.append(name)
+            converted.page_counts.append(0)
+            pages[name] = char_images[name]
+        model.tris = [tri[:6] + (tri[6] + base,) for tri in model.tris]
+        for tri in model.tris:
+            converted.page_counts[tri[6]] += 1
+        character = model
+        props_report += "\n" + "\n".join(char_lines)
+
     shift = (-round(spawn[0]), 0.0, -round(spawn[2]))
     _shift(converted, shift)
-    return converted, pages, spawn, candidates
+    return converted, pages, spawn, candidates, props_report, character
 
 
 def _shift(converted, offset):
@@ -103,19 +156,26 @@ def _shift(converted, offset):
 def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
                  ground_prs=False, module_path=None, module_prs=False,
                  pvm_paths=(), pvm_prs=False, table_address=None,
-                 budget=None, far=None, page_limit=32):
+                 budget=None, far=None, page_limit=64, set_paths=(),
+                 props_pvm=None, prop_budget=600, prop_far=1200.0,
+                 props_verbose=False, character_path=None):
     report = None
     tex = None
     texture_entry = GROUND_TIM
+    character = None
     if module_path:
-        converted, pages, spawn, candidates = land_assets(
+        (converted, pages, spawn, candidates, props_report,
+         character) = land_assets(
             module_path, module_prs, pvm_paths, pvm_prs, table_address,
-            budget, far)
+            budget, far, set_paths, props_pvm, prop_budget, prop_far,
+            props_verbose, character_path)
         stage = converted.mesh
         world = collision.ColWorld(converted.collision, cell=512)
         texture_entry = LAND_PTX
-        tim_bytes, page_lines = atlas.build(pages, converted, limit=page_limit)
-        report = (converted.report()
+        tim_bytes, page_lines = atlas.build(
+            pages, converted, limit=page_limit,
+            extras=[character] if character is not None else ())
+        report = (converted.report() + props_report
                   + "\n  " + "\n  ".join(page_lines)
                   + f"\n  land tables in the module: {candidates}"
                   + f"\n  origin shifted by ({-spawn[0]:.0f}, {-spawn[2]:.0f}) "
@@ -148,6 +208,8 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
         (STAGE_COL, collision.write_col(world)),
         (texture_entry, tim_bytes),
     ]
+    if character is not None:
+        entries.append((CHARACTER_MESH, mesh.write_gmd(character)))
     if report:
         print(report)
     archive = pack.write_pka(entries)
@@ -174,7 +236,7 @@ def verify(path):
 
     order, entries = pack.read_pka(data)
     print(f"archive {path}: {len(data)} bytes, {len(order)} entries")
-    assert len(entries) == 3, f"expected 3 assets, found {len(entries)}"
+    assert len(entries) in (3, 4), f"unexpected asset count {len(entries)}"
 
     verts, tris = mesh.read_gmd(entries[STAGE_MESH])
     print(f"  {STAGE_MESH:10s} {len(verts):6d} verts {len(tris):6d} tris")
@@ -209,6 +271,26 @@ def verify(path):
               f"clut {blocks['clut']['w']}x{blocks['clut']['h']} at "
               f"({blocks['clut']['x']},{blocks['clut']['y']})")
         assert summary["mode"] == 0, "expected a 4-bit TIM"
+
+    page_count = (len(atlas.read_ptx(entries[LAND_PTX]))
+                  if LAND_PTX in entries else 1)
+    if CHARACTER_MESH in entries:
+        cverts, ctris = mesh.read_gmd(entries[CHARACTER_MESH])
+        print(f"  {CHARACTER_MESH:10s} {len(cverts):6d} verts {len(ctris):6d} tris")
+        assert len(ctris) > 0, "the character mesh has no triangles"
+        # It is drawn in the player's own frame: stood on y = 0, and no taller
+        # than the player's body, or it clips through the camera.
+        low = min(v[1] for v in cverts)
+        high = max(v[1] for v in cverts)
+        assert low >= -4, f"the character's feet are {low} below its origin"
+        assert 150 <= high <= 260, f"the character is {high} units tall"
+        # Every triangle must name a page the .ptx kept, same as the stage.
+        stray = sum(1 for tri in ctris if tri[13] >= page_count)
+        assert stray == 0, (f"{stray} character triangles name a page that is "
+                            f"not in the file")
+        textured = sum(1 for tri in ctris if tri[13] != 0xFFFF)
+        assert textured >= len(ctris) - 1, (
+            f"{len(ctris) - textured} character triangles are untextured")
 
     assert len(data) <= ARCHIVE_LIMIT, (
         f"archive is {len(data)} bytes, over the {ARCHIVE_LIMIT} byte RAM budget"
@@ -245,9 +327,29 @@ def main(argv=None):
                              "(default 2400: one frame's draw)")
     parser.add_argument("--far", type=float,
                         help="drop chunks further than this from the start")
-    parser.add_argument("--pages", type=int, default=32,
-                        help="texture pages to keep in VRAM (default 32; the "
+    parser.add_argument("--pages", type=int, default=64,
+                        help="texture pages to keep in VRAM (default 64; the "
                              "layout has 88 slots)")
+    parser.add_argument("--set", action="append", default=[], dest="set_files",
+                        help="an act's set file (SET0100S.BIN) whose objects "
+                             "are converted and placed (repeatable)")
+    parser.add_argument("--props-pvm",
+                        help="the PVM the set pieces' textures come from "
+                             "(OBJ_BEACH.PRS); its pages are matched to the "
+                             "module's texlist by name")
+    parser.add_argument("--props", type=int, default=600,
+                        help="triangle budget for the converted set pieces "
+                             "(default 600: a handful of palms with the fences "
+                             "and tufts that stand among them)")
+    parser.add_argument("--props-report", action="store_true",
+                        help="print every kind's model, object address and "
+                             "triangle count")
+    parser.add_argument("--props-far", type=float, default=1200.0,
+                        help="place set pieces within this distance of the "
+                             "start (default 2000 units)")
+    parser.add_argument("--character",
+                        help="a character OBJ to convert into SONIC.GMD "
+                             "(models/championshipsonic/Sonic.obj)")
     parser.add_argument("--obj", help="optional OBJ to use as the stage mesh")
     parser.add_argument("--ground-texture",
                         help="PVM/PVR to take the ground page from")
@@ -262,7 +364,9 @@ def main(argv=None):
     info = build_assets(args.out, args.obj, args.ground_texture,
                         args.ground_page, args.ground_prs, args.module,
                         args.module_prs, args.pvm, args.pvm_prs,
-                        table_address, args.triangles, args.far, args.pages)
+                        table_address, args.triangles, args.far, args.pages,
+                        args.set_files, args.props_pvm, args.props,
+                        args.props_far, args.props_report, args.character)
     print(f"{info['tris']} tris, {info['verts']} verts, "
           f"{info['col_tris']} collision tris, grid {info['grid'][0]}x{info['grid'][1]}")
     print(f"wrote {info['path']} ({info['size']} bytes)")

@@ -20,3 +20,8 @@ int level_draw(const MATRIX *view, int32_t px, int32_t pz);
 
 int level_triangle_count(void);
 int level_texture_ok(void);
+
+/* The GPU addressing for page `index` of the stage's .ptx. Returns 0 when the
+ * index is past the pages the file holds, which is how a mesh that names a
+ * page the budget dropped falls back to a solid triangle. */
+int level_page(int index, uint16_t *tpage, uint16_t *clut);

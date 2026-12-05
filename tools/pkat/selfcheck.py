@@ -11,6 +11,13 @@ algorithm agree -- but it catches every failure mode the format has.
 
 GROUND = 1 << 1
 
+# A drawn triangle may be deliberately excluded from collision: the stage's
+# decorative set pieces (grass, coral, gulls) are things the original lets the
+# player run through, and making a beach's grass tufts solid would trap them.
+# The .gmd flags such a triangle, and this check honours the flag instead of
+# demanding a collider for something that is not meant to be one.
+NO_COLLIDE = 1 << 2
+
 
 def _tri_world(col, tri):
     ox, oz = col["origin"]
@@ -133,7 +140,11 @@ def check(col, verts, tris, samples=600, tolerance=2.0):
     expected to be missing here.
     """
     drawn = {}
+    exempt = 0
     for tri in tris:
+        if tri[6] & NO_COLLIDE:
+            exempt += 1
+            continue
         key = _canonical((verts[tri[0]], verts[tri[1]], verts[tri[2]]))
         drawn[key] = drawn.get(key, 0) + 1
 

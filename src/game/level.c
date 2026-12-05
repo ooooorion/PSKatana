@@ -68,6 +68,14 @@ int level_texture_ok(void) {
 	return g_texture_ok;
 }
 
+int level_page(int index, uint16_t *tpage, uint16_t *clut) {
+	if (index < 0 || index >= g_page_count)
+		return 0;
+	*tpage = g_page_tpage[index];
+	*clut  = g_page_clut[index];
+	return 1;
+}
+
 /* Upload the stage's texture pages. A converted stage brings a .ptx with one
  * page per texture it uses; the generated test level has a single TIM. */
 static int level_textures(void) {

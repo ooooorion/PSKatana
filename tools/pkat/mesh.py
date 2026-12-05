@@ -28,6 +28,9 @@ GMD_MAGIC = b"GMD2"
 TRI_FLAGS_NONE = 0
 TRI_FLAGS_DOUBLE_SIDED = 1 << 0
 TRI_FLAGS_UNLIT = 1 << 1
+# Drawn but deliberately not collidable: the stage's decorative set pieces --
+# grass, coral, gulls -- are things the original lets the player pass through.
+TRI_FLAGS_NO_COLLIDE = 1 << 2
 
 
 class Mesh:

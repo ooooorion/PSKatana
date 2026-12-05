@@ -71,13 +71,17 @@ def choose(land, limit):
     return [(i, land.page_counts[i]) for i in ranked[:limit]]
 
 
-def build(pages, land, limit=32, size=PAGE):
+def build(pages, land, limit=32, size=PAGE, extras=()):
     """Build a .ptx from the land's pages and remap its triangles.
 
     Pages that no decoded PVM page backs -- or that fall past `limit` -- are
     folded into the most used page, which is what a hardware budget does: the
     stage keeps one texture per surface it can afford and reuses the nearest
     one for the rest. Returns (bytes, report lines).
+
+    `extras` are further meshes whose page indices already live in the land's
+    page namespace (the player model, whose pages were appended to it). They
+    are remapped by the same table, so one .ptx serves the whole frame.
     """
     source = {name: pixels for name, pixels in pages.items() if pixels}
     usable = [entry for entry in choose(land, len(land.page_names))
@@ -111,12 +115,13 @@ def build(pages, land, limit=32, size=PAGE):
 
     dropped = 0
     shared = remap.get(fallback, 0)
-    for index, tri in enumerate(land.mesh.tris):
-        target = remap.get(tri[6])
-        if target is None:
-            target = shared
-            dropped += 1
-        land.mesh.tris[index] = tri[:6] + (target,)
+    for target_mesh in [land.mesh, *extras]:
+        for index, tri in enumerate(target_mesh.tris):
+            target = remap.get(tri[6])
+            if target is None:
+                target = shared
+                dropped += 1
+            target_mesh.tris[index] = tri[:6] + (target,)
 
     out = bytearray()
     out += PTX_MAGIC

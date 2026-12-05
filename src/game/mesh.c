@@ -8,6 +8,7 @@
 #include <inline_c.h>
 
 #include "mesh.h"
+#include "level.h"
 #include "../ps1/render.h"
 #include "../core/fixed.h"
 
@@ -19,7 +20,7 @@ int mesh_draw(const Mesh *m, const MATRIX *mv) {
 
 	for (i = 0; i < m->tri_count; i++) {
 		const MeshTri *t = &m->tris[i];
-		POLY_G3       *poly;
+		uint16_t       tpage, clut;
 		int            otz, z;
 
 		gte_ldv3(&m->verts[t->v[0]], &m->verts[t->v[1]], &m->verts[t->v[2]]);
@@ -35,21 +36,53 @@ int mesh_draw(const Mesh *m, const MATRIX *mv) {
 		gte_stotz(&otz);
 		z = otz >> 3;
 		z = iclamp(z, 0, OT_LENGTH - 1);
+		if (z <= 0)
+			continue;            /* behind the eye: nothing to draw */
 
-		poly = (POLY_G3 *)render_alloc(sizeof(POLY_G3));
-		if (!poly)
-			break;
+		/* A page index the .ptx did not keep falls back to a solid triangle
+		 * rather than reading whatever VRAM happens to be at that offset. */
+		if (t->page != MESH_FLAT_PAGE && level_page(t->page, &tpage, &clut)) {
+			POLY_GT3 *poly = (POLY_GT3 *)render_alloc(sizeof(POLY_GT3));
 
-		setPolyG3(poly);
-		gte_stsxy0(&poly->x0);
-		gte_stsxy1(&poly->x1);
-		gte_stsxy2(&poly->x2);
+			if (!poly)
+				break;
 
-		setRGB0(poly, t->r, t->g, t->b);
-		setRGB1(poly, t->r, t->g, t->b);
-		setRGB2(poly, t->r, t->g, t->b);
+			setPolyGT3(poly);
+			gte_stsxy0(&poly->x0);
+			gte_stsxy1(&poly->x1);
+			gte_stsxy2(&poly->x2);
 
-		addPrim(&render_ot()[z], poly);
+			setRGB0(poly, t->r, t->g, t->b);
+			setRGB1(poly, t->r, t->g, t->b);
+			setRGB2(poly, t->r, t->g, t->b);
+
+			poly->u0 = t->u[0];
+			poly->v0 = t->uv[0];
+			poly->u1 = t->u[1];
+			poly->v1 = t->uv[1];
+			poly->u2 = t->u[2];
+			poly->v2 = t->uv[2];
+			poly->tpage = tpage;
+			poly->clut  = clut;
+
+			addPrim(&render_ot()[z], poly);
+		} else {
+			POLY_G3 *poly = (POLY_G3 *)render_alloc(sizeof(POLY_G3));
+
+			if (!poly)
+				break;
+
+			setPolyG3(poly);
+			gte_stsxy0(&poly->x0);
+			gte_stsxy1(&poly->x1);
+			gte_stsxy2(&poly->x2);
+
+			setRGB0(poly, t->r, t->g, t->b);
+			setRGB1(poly, t->r, t->g, t->b);
+			setRGB2(poly, t->r, t->g, t->b);
+
+			addPrim(&render_ot()[z], poly);
+		}
 		emitted++;
 	}
 
@@ -94,6 +127,10 @@ void mesh_add_box(SVECTOR *verts, MeshTri *tris, int *vert_count, int *tri_count
 		t->r = r;
 		t->g = g;
 		t->b = b;
+		t->flags = 0;
+		t->u[0] = t->u[1] = t->u[2] = 0;
+		t->uv[0] = t->uv[1] = t->uv[2] = 0;
+		t->page = MESH_FLAT_PAGE;
 		t->pad = 0;
 		(*tri_count)++;
 	}

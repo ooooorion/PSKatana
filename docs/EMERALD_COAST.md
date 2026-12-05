@@ -100,6 +100,45 @@ fog blend only applies to untextured primitives. Emerald Coast is a bright stage
 with a 5 000 unit draw distance; the alternative is a per-distance CLUT, which is
 what the Dreamcast build spends its palette space on and the PS1 does not have.
 
+### Sonic's model -- what actually shipped
+
+SA1's own model is not what is drawn: it is skinned, ~900 triangles of 10
+rigid parts and 28 texture pages, and reaching it means scanning `1ST_READ.BIN`
+for `NJS_MODEL` records on a 32-bit Dreamcast build. The two low-poly Sonics
+in `models/` replace it, and what they turned out to be is worth recording
+because only one of them is a standing character:
+
+| Folder | What it is | Triangles |
+|---|---|---|
+| `models/jamsonic` | the Saturn model **curled into a spin ball** | 635, 264 of them the ball |
+| `models/championshipsonic` | Sonic The Fighters, standing, assembled in world space | 5 838, 1 298 of them the character |
+
+So the character is the second one, and `tools/pkat/character.py` keeps only the
+parts the player sees: torso, `head_default`, one pair of fists, both shoes and
+the limb segments. That is **1 298 triangles and 704 welded vertices, 31 604
+bytes of geometry**; the rest of the file is the spin ball, five extra faces and
+four extra hand poses, which a 30 fps frame with 2 400 stage triangles cannot
+pay for.
+
+Its textures collapse to **4 pages**: `Colors.PNG` (the flat-colour atlas over
+the whole body), `Tex001` (shoes), `TexEye001` and `TexMouth001`. The Materials
+whose `map_Kd` is missing share one 64x64 palette page of solid patches, so a
+flat-coloured part costs colour space inside a page the character already needs
+instead of a page of its own. The character's pages go into the stage's `.ptx`
+and `tools/pkat/atlas.py` remaps both with one table, so the frame is still one
+texture upload: **41 pages, 86 108 bytes**.
+
+The model is already assembled in world space -- every node matrix in it is
+identity except the root, which is a Z-up to Y-up swap that disagrees with the
+mesh's own axes. It is right-handed, +y up and +z forward, and the player step
+moves along `(sin yaw, cos yaw)`, so at yaw 0 that is +z: the conversion reads
+the OBJ itself and leaves +z alone rather than going through `mesh.load_obj`,
+which negates z.
+
+`tools/pkat/build.py --character models/championshipsonic/Sonic.obj` adds
+`SONIC.GMD` to the archive and appends its pages to the stage's; without the
+flag the archive is the stage alone and the 9 boxes in `player.c` still stand in.
+
 ### Sonic's model -- 3 LODs, baked light
 
 The decomp names the parts (`sonic_head_model`, `sonic_toe_plus_z_model`,
@@ -247,7 +286,7 @@ brute-force search over all ground triangles does. It agrees to 0.00 units.
 |---|---|---|
 | Land, nearest 2 chunks | 700 | GTE `RTPT` + `AVSZ3`, sorted |
 | Set pieces in view | 250 | rigid, no skinning |
-| Sonic | 900 (10 rigid parts) | plus 10 matrix multiplies |
+| Sonic | 1 298 (one mesh, one matrix) | GTE `RTPT` + `AVSZ3`, sorted |
 | Rings / badniks | 100 | -- |
 | **Total** | **~1950** | ~3 000 GTE transforms |
 
@@ -280,9 +319,11 @@ only acceptance test available on this machine.
    pointer-like words land inside its own image), so `tools/dcst/module.py`
    reads `NJS_OBJECT`/`NJS_MODEL`/`NJS_MESHSET`/`NJS_MATERIAL` straight out of
    the flat block and `tools/pkat/land.py` emits `.gmd` + `.col` per chunk.
-4. **Sonic.** Find the model in `1ST_READ.BIN`, split into 10 rigid parts, three
-   LODs, bake lighting, convert the 28 pages. Draw him over the stage before
-   any animation. (~2 days)
+4. ~~**Sonic.**~~ Done with the Sonic The Fighters model rather than SA1's own:
+   `tools/pkat/character.py` keeps 1 298 of its 5 838 triangles, the parts the
+   player sees, at 704 vertices and 31 604 bytes. The 9 boxes in `player.c`
+   remain as what stands in when `SONIC.GMD` is not in the archive. What is
+   still open is animation: he stands and runs as one rigid mesh.
 5. **Animations.** Parse `S_MOT.PRS` into the keyframe format above, bring over
    the action table's play speeds, replace `build_model()`'s boxes. (~3 days)
 6. **Physics.** Derive the unit scale, port `PLAYER_TOP_SPEED` and the named

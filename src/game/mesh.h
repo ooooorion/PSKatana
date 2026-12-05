@@ -1,10 +1,14 @@
 /*
  * PSKatana - mesh submission
  *
- * Geometry is object space SVECTORs plus a flat triangle list with a colour per
- * face. This is the shape converted stage and character data will take: no
- * per-vertex normals, no lighting pass at runtime, colour baked at conversion
- * time.
+ * Geometry is object space SVECTORs plus a triangle list that is exactly a
+ * .gmd triangle: three indices, a colour, three UVs and a texture page. Keeping
+ * the in-memory struct byte-identical to the file means a converted mesh is
+ * drawn straight out of the archive buffer, with no copy and no conversion.
+ *
+ * A triangle whose page is MESH_FLAT_PAGE carries no texture and draws with its
+ * own colour -- that is the placeholder player and anything else the converter
+ * decided cost more in VRAM than it was worth.
  */
 
 #pragma once
@@ -12,10 +16,17 @@
 #include <stdint.h>
 #include <psxgte.h>
 
+/* No texture: draw a solid triangle in r/g/b. */
+#define MESH_FLAT_PAGE 0xFFFFu
+
 typedef struct {
 	uint16_t v[3];
 	uint8_t  r, g, b;
-	uint8_t  pad;
+	uint8_t  flags;
+	uint8_t  u[3];       /* texel x per corner */
+	uint8_t  uv[3];      /* texel y per corner */
+	uint16_t page;       /* index into the stage's .ptx page table */
+	uint16_t pad;
 } MeshTri;
 
 typedef struct {
