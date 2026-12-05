@@ -96,8 +96,35 @@ holds. Header observed on this disc:
 
 `SONICADV/SEA.PVR` (43 724 bytes) is 128x128 ARGB1555 with a full mipmap chain:
 data 43 692 bytes against 21 845 texels x 2 = 43 690. `0GDTEX.PVR` is
-256x256 at the same layout.
+256x256 at the same layout. The flag word's useful bits on this disc are
+`0x0001` twiddled, `0x0002` twiddled with mipmaps, `0x0200` linear with
+mipmaps and `0x0400` packed; a PVM's header section ends at its `u32` size
+field + 8, and the `PVRT` block's own size field counts its 16-byte header.
 
-Not yet verified end to end: the flag word's encoding (twiddled / VQ / 4bpp /
-8bpp / palette), and the 4- and 8-bit palette formats that most of the disc's
-textures use.
+`tools/dcst/pvm.py` reads both containers and decodes 16-bit pages; it was
+validated against the disc rather than assumed:
+
+* `SONIC.PRS` parses to exactly 28 pages, the count `sonic_textures[28]` in the
+decomp declares, with the artists' names (`stx_head`, `s_anakage1`, ...).
+* `BEACH01.PRS` parses to exactly the 97 pages its header's count field names,
+  including `m128_sand001..015` and `m128_wave001..015`.
+* Every 16-bit block's length equals a mip-chain sum for its size (64x64 ->
+  10 920 bytes, 128x128 -> 43 688), which is what a mis-walked block table
+  would not do.
+* Twiddling is a Morton interleave over exactly the bits the page size needs
+  (the last group is two bits wide for a 128-wide axis). Decoded that way, a
+  32x32 page's horizontally adjacent texels differ by 24 levels on average
+  against 149 for texels half a page apart; decoded linearly the ratio is much
+  weaker.
+
+Not decoded yet: 33 of BEACH01's 97 pages use flag `0x0400` and 7 528 bytes for
+a 128x128 page -- a packed 4-bit format, and the ones that matter most (sand
+and wave). `dctex --list` names them and `dctex --page` refuses them rather than
+drawing garbage.
+
+With `tools/pkat/dctex.py` a page becomes a PS1 TIM:
+
+```sh
+python -m pkat.dctex --in BEACH01.PRS --prs --list
+python -m pkat.dctex --in BEACH01.PRS --prs --page 4 --out sand.tim
+```

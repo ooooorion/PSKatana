@@ -38,8 +38,13 @@ Ninja structures so format knowledge is not duplicated.
 
 ## Textures
 
-Dreamcast PVR textures are already palettised (4/8-bit with CLUT) but sized for
-8 MB of VRAM and a 640x480 output. The PS1 pass:
+`tools/dcst/pvm.py` reads the Dreamcast side (PVM/PVR blocks, twiddled 16-bit
+pages) and `tools/pkat/dctex.py` turns one page into a 64x64 4-bit TIM, with the
+quantise error reported so a page that loses too much can be given an 8-bit
+slot. Both are validated against the user's disc; see
+[EMERALD_COAST.md](EMERALD_COAST.md) for what the stage's own art costs.
+
+The PS1 pass, for reference:
 
 1. decode to RGB
 2. build a 16-colour palette per tile (median cut), ordered so that dithering

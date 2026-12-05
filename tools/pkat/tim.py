@@ -95,14 +95,21 @@ def bgr555(colour, opaque=False):
     return value
 
 
-def build_4bit_tim(pixels, width=None, height=None, vram=(640, 0), clut_vram=(640, 480)):
-    """Build a complete TIM file from a flat (r, g, b) pixel list."""
+def build_4bit_tim(pixels, width=None, height=None, vram=(640, 0),
+                   clut_vram=(640, 480), palette=None):
+    """Build a complete TIM file from a flat (r, g, b) pixel list.
+
+    `palette` lets a caller choose the colours -- a texture with transparent
+    border texels, say, wants its palette built from what is visible while the
+    whole page still has to be indexed.
+    """
     width = width or PAGE_SIZE
     height = height or PAGE_SIZE
     if len(pixels) != width * height:
         raise ValueError(f"expected {width * height} pixels, got {len(pixels)}")
 
-    palette = quantise(pixels, 16)
+    if palette is None:
+        palette = quantise(pixels, 16)
     if len(palette) < 16:
         # Pad the palette with the last colour so CLUT uploads stay a fixed
         # size and index 0 is always valid.
