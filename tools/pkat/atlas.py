@@ -21,14 +21,16 @@ Layout (`.ptx`):
 VRAM plan. Two 320x240 framebuffers cover x 0..319 for the whole height, so
 pages start at x 320. A 4-bit page is 16 halfwords wide but the GPU addresses
 it through a 64 halfword window (u 0..255, four texels a halfword), so each page
-gets its own window at a multiple of 64: 11 per row, 8 rows, 88 pages, and u
-starts at 0 for every one of them. CLUTs go in the strip below the framebuffers,
-16 entries at a time.
+gets its own window at a multiple of 64: 10 per row, 8 rows, 80 pages, and u
+starts at 0 for every one of them. The row stops at x 944 because the debug
+font is uploaded to (960, 0) by FntLoad and is 256 lines tall; an 11th window
+put the stage's art on top of the HUD's glyphs. CLUTs go in the strip below the
+framebuffers, 16 entries at a time.
 
 Keeping the pages sparse is deliberate. Several pages could share a window with
 u offset by 64 per page, which would fit four times as many, but then every UV
 carries an offset the converter has to add and a mistake in it reads a
-neighbouring texture. 88 slots is more than the stage uses.
+neighbouring texture. 80 slots is more than the stage uses.
 """
 
 import struct
@@ -40,9 +42,10 @@ PAGE = 64
 
 PAGE_X0 = 320                     # right of both framebuffers
 PAGE_WINDOW = 64                  # halfwords per tpage window
-PER_ROW = (1024 - PAGE_X0) // PAGE_WINDOW   # 11
+FONT_X0 = 960                     # FntLoad(960, 0): the debug font's page
+PER_ROW = (FONT_X0 - PAGE_X0) // PAGE_WINDOW   # 10, ending at x 944
 ROWS = 512 // PAGE       # 8
-SLOTS = PER_ROW * ROWS    # 88
+SLOTS = PER_ROW * ROWS    # 80
 
 CLUT_Y0 = 480                     # free strip below the framebuffers
 CLUTS_PER_ROW = 1024 // 16        # 64

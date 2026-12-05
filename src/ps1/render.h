@@ -19,8 +19,17 @@
  * terrain without spending RAM: the OT is 2 KB per buffer. */
 #define OT_LENGTH 512
 
-/* Packet arena per buffer. Two of these is 96 KB of the 2 MB budget. */
-#define PACKET_LENGTH 49152
+/* Packet arena per buffer, in POLY_GT3 packets (about 52 bytes each: 2 200
+ * polygons, which is one frame of the plan below -- 700 land triangles, 250
+ * set pieces baked into it, 1 298 for Sonic and the four HUD lines). Two of
+ * these is 224 KB of the 2 MB budget.
+ *
+ * The size is not cosmetic: at 48 KB the stage filled the arena on its own,
+ * and the HUD's text primitives -- which have no room check of their own --
+ * ran past the buffer into the next buffer's DISPENV. PutDispEnv then told the
+ * GPU to display a garbage framebuffer, which is a black screen with a game
+ * still running behind it. */
+#define PACKET_LENGTH (112 * 1024)
 
 /* 4-bit 64x64 ground texture and its 16 entry CLUT. Placed clear of both
  * framebuffers (which live at x 0..319) and of the debug font at (960, 0). */
@@ -54,6 +63,10 @@ void render_frame_end(void);
 /* Arena allocation. Returns NULL when the frame's packet buffer is full; the
  * caller must skip the primitive rather than overflow it. */
 void *render_alloc(size_t size);
+
+/* Bytes still free in the active buffer's arena. The stage checks this to leave
+ * the HUD its room, so the text primitives always fit. */
+size_t render_free(void);
 
 /* Insert an already filled primitive at depth index z (0 = nearest). */
 void render_add(int z, void *prim);

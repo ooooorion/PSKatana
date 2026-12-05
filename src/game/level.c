@@ -47,6 +47,11 @@ static int      g_page_count;
 /* Draw distance. 5000 units keeps the triangle count inside one frame's
  * packet arena at the stage's 500 unit cell size. */
 #define FAR_PLANE 5000
+
+/* Room the HUD's four lines need after the land. The mesh is stored
+ * nearest-chunk-first, so the arena filling up drops the furthest chunks
+ * first, which is the cull that keeps this stage to one frame. */
+#define HUD_RESERVE 8192
 #define FAR_SQ    (FAR_PLANE * FAR_PLANE)
 
 /* Fog blends distant geometry toward the background colour so the draw
@@ -184,6 +189,8 @@ int level_draw(const MATRIX *view, int32_t px, int32_t pz) {
 
 		if (dist2 > FAR_SQ)
 			continue;
+		if (render_free() < HUD_RESERVE)
+			break;
 
 		/* View-space Z of the centroid: anything at or behind the camera is
 		 * skipped before the GTE sees it. */

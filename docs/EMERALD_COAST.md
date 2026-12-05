@@ -296,10 +296,25 @@ brute-force search over all ground triangles does. It agrees to 0.00 units.
 | **Total** | **~1950** | ~3 000 GTE transforms |
 
 `docs/HARDWARE.md` puts the ceiling at 1500--3000 textured, sorted triangles at
-30 fps, so this fits with the top end unused. Drawing the land in ~900-unit
-chunks, nearest two first and stopping when the packet arena is 80% full, is
-what keeps a long straight stretch from blowing the budget: the far chunks are
-already fogged out at 5000 units.
+30 fps, so this fits with the top end unused. The packet arena is 112 KB per
+buffer -- 2 200 `POLY_GT3` -- and three rules keep the frame inside it, because
+what is drawn here is not what was planned: the act ships 2 994 land triangles
+and most of them are within the 5 000-unit far plane.
+
+1. Sonic is submitted first (`player_draw`), so his 1 298 triangles always fit;
+   the stage cannot starve the player.
+2. The land is stored nearest-chunk-first (`land.convert` ranks chunks by
+   distance from the start), and `level_draw` stops when fewer than 8 KB are
+   left for the HUD. The furthest chunks drop out first, which is the same
+   result the fog and far plane are there for.
+3. `render_text` refuses a line that does not fit. It used to write
+   unconditionally, so a full arena put glyph packets past the end of the
+   buffer and over the other buffer's `DISPENV`, and `PutDispEnv` then told the
+   GPU to scan out a garbage framebuffer: a black screen on a running game.
+
+On the VRAM side the atlas stops its page rows at x 944 rather than x 1008.
+`FntLoad` puts the debug font's page at (960, 0) and it is 256 lines tall, so
+an eleventh page window in a row erased the HUD's own glyphs.
 
 ## Order of work
 

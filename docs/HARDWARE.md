@@ -62,9 +62,9 @@ re-quantised and re-tiled per stage, not converted one-to-one.
 | Collision (quantised, per stage) | ~180 KB |
 | Geometry (per stage, resident) | ~300 KB |
 | Actors, effects, camera, HUD | ~250 KB |
-| Ordering tables + packet buffers (2x) | ~180 KB |
+| Ordering tables + packet buffers (2x) | ~230 KB |
 | Sound driver + sequences | ~60 KB |
-| Heap / slack | ~550 KB |
+| Heap / slack | ~500 KB |
 
 Nothing about this resembles the Dreamcast layout, where a stage loads whole.
 Every stage becomes a set of CD-streamed chunks with double-buffered LRU caches

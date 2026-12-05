@@ -92,10 +92,15 @@ int main(void) {
 
 		render_frame_begin();
 
+		/* Sonic goes in first so his mesh always fits the frame's packet arena;
+		 * the stage draws until the arena is nearly full. Both are sorted into
+		 * the ordering table by depth, so the order they are submitted in has no
+		 * effect on what is visible. Submitting the stage first let it fill the
+		 * arena, which silently dropped the player and overflowed the HUD. */
 		tris = 0;
+		tris += player_draw(&g_player, &g_view);
 		if (!g_boot_error)
 			tris += level_draw(&g_view, g_player.pos.vx, g_player.pos.vz);
-		tris += player_draw(&g_player, &g_view);
 
 		format_hud(tris);
 		draw_hud();

@@ -84,6 +84,15 @@ void render_frame_end(void) {
 	g_rc.next = g_rc.buffers[g_rc.active].packet;
 }
 
+size_t render_free(void) {
+	RenderBuffer *buf = &g_rc.buffers[g_rc.active];
+	ptrdiff_t     used = g_rc.next - buf->packet;
+
+	if (used < 0 || used >= (ptrdiff_t)PACKET_LENGTH)
+		return 0;
+	return (size_t)PACKET_LENGTH - (size_t)used;
+}
+
 void *render_alloc(size_t size) {
 	RenderBuffer *buf = &g_rc.buffers[g_rc.active];
 	uint8_t      *start = g_rc.next;
@@ -106,7 +115,15 @@ void render_add(int z, void *prim) {
 }
 
 void render_text(int x, int y, int z, const char *text) {
-	uint32_t *ot = render_ot();
+	uint32_t  *ot = render_ot();
+	size_t     glyphs;
+
+	/* One SPRT per character, plus the glyph buffer FntSort trims. There is no
+	 * room check inside FntSort: without this, a full arena turns a HUD line
+	 * into an overwrite of whatever follows the packet buffer. */
+	for (glyphs = 0; text[glyphs]; glyphs++) {}
+	if (render_free() < glyphs * 32 + 64)
+		return;
 
 	g_rc.next = (uint8_t *)FntSort(&ot[z < 0 ? 0 : (z > OT_LENGTH - 1 ? OT_LENGTH - 1 : z)],
 	                               g_rc.next, x, y, text);
