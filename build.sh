@@ -7,12 +7,15 @@
 # Environment:
 #   CMAKE_CMD   override the cmake driver (default: cmake)
 #   BUILD_TYPE  Release or Debug (default: Release)
+#   BUILD_DIR   where to build (default: build); use another directory when an
+#               emulator has the disc image open and build/ cannot be cleaned
 
 set -eu
 
 cd "$(dirname "$0")"
 
 SDK="$(pwd)/tools/psn00bsdk"
+BUILD_DIR="${BUILD_DIR:-build}"
 
 if [ ! -d "$SDK" ]; then
 	echo "PSn00bSDK not found at $SDK" >&2
@@ -31,7 +34,7 @@ fi
 
 configure() {
 	# shellcheck disable=SC2086
-	$1 -S . -B build -G Ninja \
+	$1 -S . -B "$BUILD_DIR" -G Ninja \
 		-DCMAKE_BUILD_TYPE="${BUILD_TYPE:-Release}" \
 		-DCMAKE_TOOLCHAIN_FILE="$SDK/lib/libpsn00b/cmake/sdk.cmake" \
 		-DPSN00BSDK_TC="$SDK"
@@ -56,7 +59,7 @@ if ! configure "$CMAKE_CMD"; then
 	# build and works; fall back to it rather than failing outright.
 	if python -c "import cmake" >/dev/null 2>&1; then
 		echo "retrying with python -m cmake" >&2
-		rm -rf build
+		rm -rf "$BUILD_DIR"
 		CMAKE_CMD="python -m cmake"
 		configure "$CMAKE_CMD"
 	else
@@ -65,9 +68,9 @@ if ! configure "$CMAKE_CMD"; then
 fi
 
 # shellcheck disable=SC2086
-$CMAKE_CMD --build build
+$CMAKE_CMD --build "$BUILD_DIR"
 
 echo
 echo "Built:"
-echo "  build/pskatana.exe   (PS-X EXE, boot directly)"
-echo "  build/pskatana.bin   + build/pskatana.cue (disc image)"
+echo "  $BUILD_DIR/pskatana.exe   (PS-X EXE, boot directly)"
+echo "  $BUILD_DIR/pskatana.bin   + $BUILD_DIR/pskatana.cue (disc image)"

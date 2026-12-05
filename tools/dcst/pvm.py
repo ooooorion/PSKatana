@@ -2,8 +2,8 @@
 
 Emerald Coast's ground, water and props are all drawn with textures from this
 format, and 28 of them are Sonic's own (`SONIC.PRS`, a PVM). The pixel data is
-the same PVR block the Dreamcast's PVR would DMA, so reading it is the only way
-to keep the art authentic rather than re-drawn.
+the same PVR block the Dreamcast's PVR hardware decodes, so reading it is the
+only way to keep the art authentic rather than re-drawn.
 
 Layout, as read off this disc:
 
@@ -11,41 +11,65 @@ Layout, as read off this disc:
            blocks start at hdr_size + 8, each optionally preceded by a GBIX
     PVR:   char 'GBIX' | u32 8 | u32 global_index | u32 0      (16 bytes)
            char 'PVRT' | u32 size | u32 flags | u16 w | u16 h  (16 bytes)
-           ...size - 16 bytes of pixels
+           ...size - 16 bytes of texels
 
 `size` counts the PVRT header, so a block is skipped by `size` bytes from the
-'PVRT' magic. A block's pixels may be a mipmap chain; only level 0 is decoded.
+'PVRT' magic. That is why a VQ block is 7 528 bytes for a 128x128 page: its
+texels are a codebook, not one 16-bit word each.
 
-Flags, as far as this disc uses them:
+The flags word is not a bitfield of independent switches. Its two low bytes
+say what the texels are, and this module follows the decompilation's own PC
+backend (`engine/pc/pvr.cpp`) for both:
 
-    0x0001  twiddled            (else linear)
-    0x0002  twiddled + mipmaps
-    0x0200  mipmaps in a linear block
-    0x0008  VQ compressed       (not decoded here)
+    byte 0  0 ARGB1555, 1 RGB565, 2 ARGB4444, 3 YUV422
+    byte 1  0x01 twiddled        0x02 twiddled + mipmaps
+            0x03 VQ              0x04 VQ + mipmaps
+            0x09 rectangle       0x0b rectangle with stride
+            0x0d twiddled rectangle
+            0x10 small VQ        0x11 small VQ + mipmaps
 
-Pixel format bits are the 16-bit ones of the Dreamcast: 1555 (the default),
-565 and 4444, with 4- and 8-bit paletted data for the rest. Every texture this
-tool has decoded from the disc is 16-bit; palette and VQ paths raise rather
-than guess, because a wrong guess is a plausible-looking garbage texture.
+The rest of the word is not read by any loader on this disc.
+
+Twiddling is Morton order with **y's bit first**: the PVR hardware's own
+`TwiddleUV` (PowerVR's PVRTDecompress) and `pvr.cpp`'s `twiddle` agree on that
+bit order, and decoding with x first shears the image into diagonal blocks.
+A non-square twiddled texture is squares of its shorter side, laid along its
+longer one.
+
+Mipmaps lie **after** level 0 for every block this disc was checked against:
+level 0 first, then each smaller level, down to 2x2 (the 1x1 level is not
+stored). `decode` reads level 0 and ignores the rest.
+
+VQ is a 256-entry codebook of 8-byte codes, each code four texels of a 2x2
+block, followed by one index byte per 2x2 block, twiddled. With mipmaps the
+codebook comes first, then the smaller levels' bytes, then level 0's grid -
+which is why VQ's level 0 sits near the end of the block rather than at its
+front.
 """
 
 import struct
 
-TWIDDLE = 0x0001
-TWIDDLE_MIP = 0x0002
-VQ = 0x0008
-VQ_MIP = 0x0010
-PAL4 = 0x0020
-PAL4_MIP = 0x0040
-PAL8 = 0x0080
-PAL8_MIP = 0x0100
-LINEAR_MIP = 0x0200
-LINEAR = 0x0400
+# Pixel formats: the flags word's low byte.
+ARGB1555 = 0
+RGB565 = 1
+ARGB4444 = 2
+YUV422 = 3
 
-FORMAT_1555 = 0
-FORMAT_565 = 1
-FORMAT_4444 = 2
-FORMAT_BUMP = 3
+# Data layouts: the flags word's second byte.
+TWIDDLED = 0x01
+TWIDDLED_MIPS = 0x02
+VQ = 0x03
+VQ_MIPS = 0x04
+RECTANGLE = 0x09
+STRIDE = 0x0B
+TWIDDLED_RECTANGLE = 0x0D
+SMALL_VQ = 0x10
+SMALL_VQ_MIPS = 0x11
+TWIDDLED_MIPS_ALT = 0x12
+
+VQ_LAYOUTS = (VQ, VQ_MIPS, SMALL_VQ, SMALL_VQ_MIPS)
+MIP_LAYOUTS = (TWIDDLED_MIPS, TWIDDLED_MIPS_ALT, VQ_MIPS, SMALL_VQ_MIPS)
+STRIDED_LAYOUTS = (RECTANGLE, STRIDE)
 
 
 class PvmError(Exception):
@@ -53,7 +77,7 @@ class PvmError(Exception):
 
 
 class Texture:
-    """One PVRT block: its header, its pixels and (if any) its palette."""
+    """One PVRT block: its header, its texels and (if any) its palette."""
 
     def __init__(self, name, index, flags, width, height, pixels, palette=None):
         self.name = name
@@ -65,53 +89,61 @@ class Texture:
         self.palette = palette
 
     @property
-    def twiddled(self):
-        return bool(self.flags & (TWIDDLE | TWIDDLE_MIP))
+    def pixel_format(self):
+        return self.flags & 0xFF
 
     @property
-    def format(self):
-        # Only the 16-bit paths carry a format field on this disc.
-        return FORMAT_1555
+    def layout(self):
+        return (self.flags >> 8) & 0xFF
+
+    @property
+    def vq(self):
+        return self.layout in VQ_LAYOUTS
+
+    @property
+    def mips(self):
+        return self.layout in MIP_LAYOUTS
+
+    @property
+    def strided(self):
+        return self.layout in STRIDED_LAYOUTS
 
     def __repr__(self):
-        kind = "twiddled" if self.twiddled else "linear"
         return (f"<Texture {self.name!r} {self.width}x{self.height} "
-                f"{kind} flags 0x{self.flags:04x} {len(self.pixels)} bytes>")
+                f"format {self.pixel_format} layout 0x{self.layout:02x} "
+                f"{len(self.pixels)} bytes>")
 
 
 # -- twiddling --------------------------------------------------------------
 
+def twiddle(x, y, side):
+    """Morton index of (x, y) in a twiddled square. y's bit goes first."""
+    at = 0
+    bit = 0
+    mask = 1
+    while mask < side:
+        if y & mask:
+            at |= 1 << bit
+        bit += 1
+        if x & mask:
+            at |= 1 << bit
+        bit += 1
+        mask <<= 1
+    return at
+
+
 def twiddle_index(x, y, width, height):
-    """Texel index of (x, y) in a twiddled block.
+    """Texel index of (x, y) in a twiddled block of any shape.
 
-    Twiddling interleaves three-bit groups of x and y, so an 8x8 tile is
-    contiguous and the tiles themselves are ordered by the next groups. The
-    last group is as wide as the remaining bits -- a 128-wide axis has one bit
-    left after two groups of three -- so the code is a pure Morton interleave
-    over exactly the bits the size needs, not over 32-bit words. Getting this
-    wrong scrambles a texture into plausible-looking noise rather than failing
-    outright.
+    A rectangle is stored as squares of its shorter side, in a row along its
+    longer one, which is what the PVR's own decoder does.
     """
-    xbits = max(1, (width - 1).bit_length())
-    ybits = max(1, (height - 1).bit_length())
-    out = 0
-    shift = 0
-    sx = sy = 0
-    while sx < xbits or sy < ybits:
-        wx = min(3, xbits - sx)
-        wy = min(3, ybits - sy)
-        out |= ((x >> sx) & ((1 << wx) - 1)) << shift
-        shift += wx
-        out |= ((y >> sy) & ((1 << wy) - 1)) << shift
-        shift += wy
-        sx += wx
-        sy += wy
-    return out
+    side = min(width, height)
+    square = y // side if height > width else x // side
+    return square * side * side + twiddle(x % side, y % side, side)
 
 
-def _read16(pixels, index):
-    return pixels[index * 2] | (pixels[index * 2 + 1] << 8)
-
+# -- texel conversion -------------------------------------------------------
 
 def _rgb1555(value):
     r = (value >> 10) & 0x1F
@@ -137,33 +169,138 @@ def _rgb4444(value):
     return (r * 17, g * 17, b * 17, a * 17)
 
 
-_CONVERT = {FORMAT_1555: _rgb1555, FORMAT_565: _rgb565,
-            FORMAT_4444: _rgb4444}
+def _yuv422(w0, w1):
+    """Two texels from a pair of words: U and Y0, then V and Y1."""
+    u = (w0 & 0xFF) - 128
+    v = (w1 & 0xFF) - 128
+    out = []
+    for y in (w0 >> 8, w1 >> 8):
+        out.append((_clamp(y + 1.402 * v), _clamp(y - 0.344 * u - 0.714 * v),
+                    _clamp(y + 1.772 * u), 0xFF))
+    return out
+
+
+def _clamp(value):
+    return max(0, min(255, int(value)))
+
+
+_CONVERT = {ARGB1555: _rgb1555, RGB565: _rgb565, ARGB4444: _rgb4444}
+
+
+def _read16(pixels, index):
+    return pixels[index * 2] | (pixels[index * 2 + 1] << 8)
+
+
+def _codebook_size(tex):
+    """How many codes a VQ block's codebook holds."""
+    if tex.layout in (SMALL_VQ, SMALL_VQ_MIPS):
+        if tex.width <= 16:
+            return 16
+        if tex.width == 32:
+            return 64 if tex.mips else 32
+        if tex.width == 64 and not tex.mips:
+            return 128
+    return 256
+
+
+def _level_offset(tex):
+    """Bytes between the block's texels and its largest level.
+
+    For a plain texture that is 0: level 0 is at the front. A VQ block holds
+    its codebook (and, with mipmaps, the smaller levels' index bytes) first.
+    """
+    if not tex.vq:
+        return 0
+    offset = _codebook_size(tex) * 8
+    if tex.mips:
+        offset += 1
+        side = 2
+        while side < tex.width:
+            offset += (side // 2) * (side // 2)
+            side <<= 1
+    return offset
 
 
 def decode(tex):
     """Return (width, height, [(r, g, b, a), ...]) for the texture's level 0."""
-    needed = tex.width * tex.height * 2
+    width, height = tex.width, tex.height
+    if width < 1 or height < 1:
+        raise PvmError(f"{tex.name}: {width}x{height} is not a texture")
+    offset = _level_offset(tex)
+
+    if tex.vq:
+        codes = _codebook_size(tex)
+        need = offset + (width // 2) * (height // 2)
+        if len(tex.pixels) < need:
+            raise PvmError(f"{tex.name}: {len(tex.pixels)} bytes is short of "
+                           f"{need} for {width}x{height} VQ")
+        if width % 2 or height % 2:
+            raise PvmError(f"{tex.name}: a VQ texture cannot be odd-sized")
+        pixel = tex.pixel_format
+        if pixel == YUV422:
+            convert = None
+        elif pixel in _CONVERT:
+            convert = _CONVERT[pixel]
+        else:
+            raise PvmError(f"{tex.name}: pixel format {pixel} is not decoded")
+        grid = tex.pixels[offset:]
+        out = [None] * (width * height)
+        for y in range(0, height, 2):
+            for x in range(0, width, 2):
+                code = grid[twiddle_index(x // 2, y // 2, width // 2, height // 2)]
+                at = (code % codes) * 8
+                entry = tex.pixels[at:at + 8]
+                if len(entry) < 8:
+                    raise PvmError(f"{tex.name}: code {code} is past the codebook")
+                words = struct.unpack("<4H", entry)
+                if convert is None:
+                    top, bottom = _yuv422(words[0], words[2])
+                    low_top, low_bottom = _yuv422(words[1], words[3])
+                    quads = (top, low_top, bottom, low_bottom)
+                else:
+                    quads = tuple(convert(word) for word in words)
+                out[y * width + x] = quads[0]
+                out[y * width + x + 1] = quads[2]
+                out[(y + 1) * width + x] = quads[1]
+                out[(y + 1) * width + x + 1] = quads[3]
+        return width, height, out
+
+    needed = width * height * 2
     if len(tex.pixels) < needed:
         raise PvmError(f"{tex.name}: {len(tex.pixels)} bytes is short of "
-                       f"{needed} for {tex.width}x{tex.height} 16-bit")
-    if len(tex.pixels) > needed:
-        # A mipmap chain; level 0 is the front of the block.
-        pixels = tex.pixels[:needed]
-    else:
-        pixels = tex.pixels
+                       f"{needed} for {width}x{height} 16-bit")
+    pixels = tex.pixels[:needed]
 
-    convert = _CONVERT[tex.format]
-    out = []
-    if tex.twiddled:
-        for y in range(tex.height):
-            for x in range(tex.width):
-                at = twiddle_index(x, y, tex.width, tex.height)
-                out.append(convert(_read16(pixels, at)))
+    pixel = tex.pixel_format
+    if pixel == YUV422:
+        convert = None
+    elif pixel in _CONVERT:
+        convert = _CONVERT[pixel]
     else:
-        for i in range(tex.width * tex.height):
-            out.append(convert(_read16(pixels, i)))
-    return tex.width, tex.height, out
+        raise PvmError(f"{tex.name}: pixel format {pixel} is not decoded")
+
+    twiddled = tex.layout in (TWIDDLED, TWIDDLED_MIPS, TWIDDLED_MIPS_ALT,
+                              TWIDDLED_RECTANGLE)
+    out = []
+    if convert is not None:
+        for y in range(height):
+            for x in range(width):
+                at = twiddle_index(x, y, width, height) if twiddled else y * width + x
+                out.append(convert(_read16(pixels, at)))
+        return width, height, out
+
+    # YUV422: one U/V pair covers two texels.
+    for y in range(height):
+        for x in range(width):
+            at = twiddle_index(x, y, width, height) if twiddled else y * width + x
+            if x & 1:
+                out.append(out[-1])
+                continue
+            other = (twiddle_index(x + 1, y, width, height) if twiddled
+                     else at + 1)
+            pair = _yuv422(_read16(pixels, at), _read16(pixels, other))
+            out.append(pair[0])
+    return width, height, out
 
 
 # -- containers -------------------------------------------------------------

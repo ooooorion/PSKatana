@@ -73,13 +73,19 @@ for the noisy water pages. The budget therefore has two tiers:
 Total ~603 KiB, leaving ~110 KiB for effects and the HUD. Pages are packed
 into the archive by `id` so identical pages share one VRAM slot.
 
-Not yet decoded: 33 of BEACH01's 97 pages (and similar counts in 02/03) carry
-flag `0x0400` and 7 528 bytes for a 128x128 page -- a packed 4-bit format. They
-are `m128_sand*`/`m128_wave*`, i.e. exactly the pages worth having, so this is
-the first open item. The `PVRT` size for those blocks is not a power-of-two
-sum, which suggests the block also carries its palette or a codebook; the way
-to settle it is to find the decomp's PVR loader (`engine/pc/pvr.cpp` is the PC
-backend and documents the flags) rather than guess.
+33 of BEACH01's 97 pages (and similar counts in 02/03) carry flag `0x0400` and
+7 528 bytes for a 128x128 page. That is not an unknown: `engine/pc/pvr.cpp`
+reads the flag as two bytes -- format, then layout -- so `0x0400` is ARGB1555
+**VQ with mipmaps**, a 256-entry codebook of 8-byte vectors plus one index byte
+per 2x2 block per mip level. They are `m128_sand*`/`m128_wave*`, the pages worth
+having, and `tools/dcst/pvm.py` decodes them: the sand page comes out as a
+clean shoreline gradient and the `m128_cos*` pages as coherent rock, which a
+wrong decode could not produce.
+
+One page is resident at a time for now. Every triangle takes the average
+colour of its own material's page and the archive holds one greyscale copy of
+the most-used page, so the land is shaded, not textured: `tpage` switching per
+chunk is the next step, not a data problem.
 
 ### Sonic's model -- 3 LODs, baked light
 
@@ -190,6 +196,33 @@ What is still missing from the controller, in the order it matters:
    already implicit; it needs the wall/edge case of `collide.c` to not eat the
    velocity when the ground query misses by one frame.
 
+## What the converter produces today
+
+`tools/pkat/build.py --module ... --pvm ...` walks act 1's land table (152
+chunks at `0x0C9DEB60`), converts each chunk's object graph with its transforms
+into `.gmd`, copies the same triangles into `.col` with the ground flag set
+from the quantised normal, and keeps the chunks nearest the start until the
+triangle budget is met. Measured, act 1:
+
+| | |
+|---|---|
+| chunks in the act | 152 |
+| triangles in the act | 15 771 |
+| triangles shipped | 2 396 (26 chunks) |
+| archive | 104 232 bytes of `ARCHIVE_LIMIT` 196 608 |
+| collision | 2 278 triangles, 5x4 grid of 512-unit cells |
+| sliver triangles | 118 drawn, not collided (zero XZ footprint) |
+
+The three land tables in `STG01.PRS` are 152 (act 1, clip 2 000), 445 (clip
+1 800) and 190 (clip 600); `--table 0x...` picks one, and the default is the
+one drawn furthest, which is act 1's.
+
+`--verify` re-parses the archive and cross-checks collision against the drawn
+surface: every drawn triangle must have a collision twin with the same
+corners, every ground triangle must be reachable by the runtime's own cell
+query, and that query must answer the highest ground at a point as a
+brute-force search over all ground triangles does. It agrees to 0.00 units.
+
 ## The frame budget
 
 30 fps, 320x240, one ordering table. Per frame:
@@ -213,15 +246,16 @@ already fogged out at 5000 units.
 Each step ends with something that can be seen in DuckStation, which is the
 only acceptance test available on this machine.
 
-1. **Decode the `0x0400` pages.** `dctex --list` already names them; without
-   them Emerald Coast has no sand or water pattern. (~1 day)
-2. **Set pieces.** `SET0100S.BIN` is uncompressed and starts with a light/object
-   table; parse it into `.gmd` and place it with the positions from the module.
-   First visible Emerald Coast geometry, and it needs no relocator. (~2 days)
-3. **The land.** Module loader: parse the header, apply relocations to a flat
-   image at its link address, walk the `NJS_OBJECT` graph and its mesh sets,
-   emit `.gmd` + `.col` per chunk. Collision is the same triangles (the pipeline
-   already cross-checks that they agree to one unit). (~4 days, the risky one)
+1. ~~**Decode the `0x0400` pages.**~~ Done: they are VQ+mips, decoded by
+   `tools/dcst/pvm.py`. What remains is per-chunk `tpage` switching.
+2. **Set pieces.** `SET0100S.BIN` is uncompressed and is a 32-byte header plus
+   32-byte records (788 in `SET0100S`); parse it into `.gmd` and place it with
+   the positions from the module. (~2 days)
+3. **The land.** Done for act 1's slice: the module needs no relocator
+   (`STG01.PRS` is linked at `0x0C900000` and 10 970 of its 10 972
+   pointer-like words land inside its own image), so `tools/dcst/module.py`
+   reads `NJS_OBJECT`/`NJS_MODEL`/`NJS_MESHSET`/`NJS_MATERIAL` straight out of
+   the flat block and `tools/pkat/land.py` emits `.gmd` + `.col` per chunk.
 4. **Sonic.** Find the model in `1ST_READ.BIN`, split into 10 rigid parts, three
    LODs, bake lighting, convert the 28 pages. Draw him over the stage before
    any animation. (~2 days)
@@ -237,10 +271,12 @@ else is tested against, so it is worth doing before 5.
 
 * It does not transcode the Dreamcast's 16-bit textures at full size. 128x128
   at 16-bit is 32 KiB a page; 277 of those is 8.6 MB against 1 MB of VRAM.
-* It does not port SA1's terrain streaming. Emerald Coast is one stage and its
-  geometry fits resident once it is chunked -- 0.6 MB of collision and 0.3 MB
-  of geometry is inside the 2 MB budget, and streaming can wait for a second
-  stage.
+* It does not port SA1's terrain streaming yet, and it cannot skip it: act 1's
+  land is 15 771 triangles, act 0's is 27 132, and the whole set is ~1.1 MB of
+  collision plus ~0.5 MB of geometry. What ships today is the slice around the
+  start -- 2 396 triangles, 104 KB -- with chunks selected by distance to a
+  triangle budget (`--triangles`). Streaming is the next stage of the work, not
+  an optional extra.
 * It does not claim any of this is verified. There is no PS1 emulator on this
   machine: the texture decode is checked against the real bytes (page counts,
   names, mip-chain lengths, quantise error) and the rest is arithmetic.

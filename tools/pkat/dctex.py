@@ -147,9 +147,9 @@ def main(argv=None):
 
     if args.list:
         for i, tex in enumerate(textures):
-            state = "16-bit" if not (tex.flags & 0x400) else "packed (unsupported)"
+            state = ("VQ" if tex.vq else "twiddled") + ("+mips" if tex.mips else "")
             print(f"{i:3d}  {tex.name:18s} {tex.width:3d}x{tex.height:<3d} "
-                  f"{state:20s} {len(tex.pixels):7d} bytes")
+                  f"{state:14s} {len(tex.pixels):7d} bytes")
         print(f"{len(textures)} pages, "
               f"{vram_pages(len(textures))} bytes if all became 64x64 pages")
         return 0
@@ -159,12 +159,6 @@ def main(argv=None):
         return 2
 
     tex = textures[args.page]
-    if tex.flags & 0x400:
-        print(f"{tex.name}: packed format 0x{tex.flags:04x} ({len(tex.pixels)} "
-              f"bytes for {tex.width}x{tex.height}) is not decoded yet",
-              file=sys.stderr)
-        return 3
-
     data, palette = page_to_tim(tex)
     summary = tim.read_tim_summary(data)
     mean, worst = fidelity(tex)

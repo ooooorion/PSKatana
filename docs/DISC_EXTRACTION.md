@@ -96,10 +96,17 @@ holds. Header observed on this disc:
 
 `SONICADV/SEA.PVR` (43 724 bytes) is 128x128 ARGB1555 with a full mipmap chain:
 data 43 692 bytes against 21 845 texels x 2 = 43 690. `0GDTEX.PVR` is
-256x256 at the same layout. The flag word's useful bits on this disc are
-`0x0001` twiddled, `0x0002` twiddled with mipmaps, `0x0200` linear with
-mipmaps and `0x0400` packed; a PVM's header section ends at its `u32` size
+256x256 at the same layout. A PVM's header section ends at its `u32` size
 field + 8, and the `PVRT` block's own size field counts its 16-byte header.
+
+**The flag word is not a bitfield.** The decompilation's PC backend reads it
+as two bytes (`engine/pc/pvr.cpp`): the low byte is the pixel format --
+0 ARGB1555, 1 RGB565, 2 ARGB4444, 3 YUV422 -- and the second byte is the
+layout -- 0x01 twiddled, 0x02 twiddled with mipmaps, 0x03 VQ, 0x04 VQ with
+mipmaps, 0x09 rectangle, 0x0B stride, 0x0D twiddled rectangle, 0x10/0x11
+small VQ. So `0x0201` is ARGB1555 twiddled with mipmaps, `0x0102` is RGB565
+twiddled, and `0x0400` is **ARGB1555 VQ with mipmaps** -- which is why a
+128x128 page is 7 528 bytes rather than 32 KiB.
 
 `tools/dcst/pvm.py` reads both containers and decodes 16-bit pages; it was
 validated against the disc rather than assumed:
@@ -111,16 +118,22 @@ decomp declares, with the artists' names (`stx_head`, `s_anakage1`, ...).
 * Every 16-bit block's length equals a mip-chain sum for its size (64x64 ->
   10 920 bytes, 128x128 -> 43 688), which is what a mis-walked block table
   would not do.
-* Twiddling is a Morton interleave over exactly the bits the page size needs
-  (the last group is two bits wide for a 128-wide axis). Decoded that way, a
+* Twiddling is a Morton interleave over exactly the bits the page size needs,
+  and **y takes the low bit of each pair**, as PowerVR's `TwiddleUV` does
+  (`x` and `y` swapped relative to the obvious reading). Decoded that way, a
   32x32 page's horizontally adjacent texels differ by 24 levels on average
   against 149 for texels half a page apart; decoded linearly the ratio is much
   weaker.
+* Mip levels follow level 0 in the block, largest first, down to 2x2; there is
+  no 1x1.
 
-Not decoded yet: 33 of BEACH01's 97 pages use flag `0x0400` and 7 528 bytes for
-a 128x128 page -- a packed 4-bit format, and the ones that matter most (sand
-and wave). `dctex --list` names them and `dctex --page` refuses them rather than
-drawing garbage.
+VQ pages (`0x0400`) are decoded too. A VQ block is a 256-entry codebook of 8
+byte vectors, then the mip levels' index grids, then level 0's: a 128x128 page
+has its level-0 indices at offset 3 414 and 7 528 bytes of payload. 33 of
+BEACH01's 97 pages are VQ, and they are the ones that matter most -- sand and
+wave. Decoded, `m128_sand*` gives a clean white-sand-to-turquoise shoreline
+gradient and `m128_cos*` a coherent rock and coral texture, which is what
+settles the format: a wrong decode of VQ data is noise, not a gradient.
 
 With `tools/pkat/dctex.py` a page becomes a PS1 TIM:
 

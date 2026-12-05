@@ -64,6 +64,26 @@ endif()
 set(PSKatana_ASSET_DIR "${CMAKE_BINARY_DIR}/data")
 set(PSKatana_ARCHIVE   "${PSKatana_ASSET_DIR}/pskatana.pka")
 
+# The real stage comes from the user's own Dreamcast disc, extracted to .tmp/
+# by tools/dcst (see docs/DISC_EXTRACTION.md). Those files are never committed,
+# so a clone without them still builds: the pipeline then generates the
+# procedural test level instead. Set PSKatana_STAGE to OFF to force that.
+option(PSKatana_STAGE "Convert Emerald Coast when the extracted data is present" ON)
+
+set(PSKatana_STAGE_MODULE "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/STG01.PRS.raw")
+set(PSKatana_STAGE_PVM    "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/BEACH01.PRS.raw")
+set(PSKatana_STAGE_ARGS   )
+if(PSKatana_STAGE AND
+   EXISTS "${PSKatana_STAGE_MODULE}" AND EXISTS "${PSKatana_STAGE_PVM}")
+	list(APPEND PSKatana_STAGE_ARGS
+		--module "${PSKatana_STAGE_MODULE}"
+		--pvm    "${PSKatana_STAGE_PVM}"
+	)
+	message(STATUS "Stage: Emerald Coast from ${PSKatana_STAGE_MODULE}")
+else()
+	message(STATUS "Stage: procedural test level (no extracted data in .tmp/)")
+endif()
+
 file(GLOB PSKatana_PIPELINE
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/pkat/*.py"
 )
@@ -71,7 +91,8 @@ file(GLOB PSKatana_PIPELINE
 add_custom_command(
 	OUTPUT  "${PSKatana_ARCHIVE}"
 	COMMAND "${CMAKE_COMMAND}" -E make_directory "${PSKatana_ASSET_DIR}"
-	COMMAND "${PSKatana_PYTHON}" -m pkat.build --out "${PSKatana_ASSET_DIR}" --verify
+	COMMAND "${PSKatana_PYTHON}" -m pkat.build --out "${PSKatana_ASSET_DIR}"
+	        --verify ${PSKatana_STAGE_ARGS}
 	WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tools"
 	DEPENDS ${PSKatana_PIPELINE}
 	COMMENT "Converting stage assets"

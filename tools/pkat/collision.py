@@ -51,8 +51,10 @@ class ColWorld:
         # Bucket each triangle into every cell its XZ bounding box touches.
         buckets = [[] for _ in range(self.cells_x * self.cells_z)]
         for index, tri in enumerate(self.triangles):
-            min_cx, max_cx = self._cell_range([p[0] for p in tri[:3]])
-            min_cz, max_cz = self._cell_range([p[2] for p in tri[:3]])
+            min_cx, max_cx = self._cell_range([p[0] for p in tri[:3]],
+                                              self.origin_x, self.cells_x)
+            min_cz, max_cz = self._cell_range([p[2] for p in tri[:3]],
+                                              self.origin_z, self.cells_z)
             for cz in range(min_cz, max_cz + 1):
                 for cx in range(min_cx, max_cx + 1):
                     buckets[cz * self.cells_x + cx].append(index)
@@ -65,11 +67,17 @@ class ColWorld:
             self.cells.append((len(self.ids), len(bucket)))
             self.ids.extend(bucket)
 
-    def _cell_range(self, values):
-        lo = int((min(values) - self.origin_x) // self.cell) if self.origin_x <= min(values) else 0
-        hi = int((max(values) - self.origin_x) // self.cell)
-        lo = max(0, min(lo, self.cells_x - 1))
-        hi = max(0, min(hi, self.cells_x - 1))
+    def _cell_range(self, values, origin, cells):
+        """The cell indices a span of one axis touches.
+
+        Each axis has its own origin: using the x origin for z only happened
+        to work while the generated level was centred on the same value in
+        both.
+        """
+        lo = int((min(values) - origin) // self.cell)
+        hi = int((max(values) - origin) // self.cell)
+        lo = max(0, min(lo, cells - 1))
+        hi = max(0, min(hi, cells - 1))
         return lo, hi
 
     def __len__(self):
@@ -91,7 +99,10 @@ def write_col(world):
     for tri in world.triangles:
         # Triangles arriving via ColWorld keep cell size only for bucketing;
         # vertices are stored relative to the origin so they fit in int16.
-        v = [(int(p[0]) - world.origin_x, int(p[1]), int(p[2]) - world.origin_z)
+        # Round, as the mesh writer does: truncating instead would put the
+        # collision up to a unit away from the face the player can see.
+        v = [(int(round(p[0])) - world.origin_x, int(round(p[1])),
+              int(round(p[2])) - world.origin_z)
              for p in tri[:3]]
         flat = []
         for point in v:
