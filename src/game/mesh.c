@@ -1,0 +1,102 @@
+/*
+ * PSKatana - mesh submission implementation
+ */
+
+#include <stdint.h>
+#include <psxgpu.h>
+#include <psxgte.h>
+#include <inline_c.h>
+
+#include "mesh.h"
+#include "../ps1/render.h"
+#include "../core/fixed.h"
+
+int mesh_draw(const Mesh *m, const MATRIX *mv) {
+	int i, emitted = 0;
+
+	gte_SetRotMatrix(mv);
+	gte_SetTransMatrix(mv);
+
+	for (i = 0; i < m->tri_count; i++) {
+		const MeshTri *t = &m->tris[i];
+		POLY_G3       *poly;
+		int            p, otz, z;
+
+		gte_ldv3(&m->verts[t->v[0]], &m->verts[t->v[1]], &m->verts[t->v[2]]);
+		gte_rtpt();
+
+		/* Backface rejection. */
+		gte_nclip();
+		gte_stopz(&p);
+		if (p < 0)
+			continue;
+
+		/* Depth for the ordering table. AVSZ3 clobbers MAC0, so it has to run
+		 * after the NCLIP result is read out. */
+		gte_avsz3();
+		gte_stotz(&otz);
+		z = otz >> 3;
+		z = iclamp(z, 0, OT_LENGTH - 1);
+
+		poly = (POLY_G3 *)render_alloc(sizeof(POLY_G3));
+		if (!poly)
+			break;
+
+		setPolyG3(poly);
+		gte_stsxy0(&poly->x0);
+		gte_stsxy1(&poly->x1);
+		gte_stsxy2(&poly->x2);
+
+		setRGB0(poly, t->r, t->g, t->b);
+		setRGB1(poly, t->r, t->g, t->b);
+		setRGB2(poly, t->r, t->g, t->b);
+
+		addPrim(&render_ot()[z], poly);
+		emitted++;
+	}
+
+	return emitted;
+}
+
+void mesh_add_box(SVECTOR *verts, MeshTri *tris, int *vert_count, int *tri_count,
+                  int32_t cx, int32_t cy, int32_t cz,
+                  int32_t sx, int32_t sy, int32_t sz,
+                  uint8_t r, uint8_t g, uint8_t b) {
+	/* Corner index bit 0 = +x, bit 1 = +y, bit 2 = +z. */
+	static const int8_t corner[8][3] = {
+		{ -1, -1, -1 }, { 1, -1, -1 }, { -1, 1, -1 }, { 1, 1, -1 },
+		{ -1, -1, 1 },  { 1, -1, 1 },  { -1, 1, 1 },  { 1, 1, 1 }
+	};
+	/* Winding is counter-clockwise seen from outside each face. */
+	static const uint8_t face[12][3] = {
+		{ 0, 1, 2 }, { 1, 3, 2 },  /* -z */
+		{ 5, 4, 7 }, { 4, 6, 7 },  /* +z */
+		{ 4, 0, 6 }, { 0, 2, 6 },  /* -x */
+		{ 1, 5, 3 }, { 5, 7, 3 },  /* +x */
+		{ 4, 5, 0 }, { 5, 1, 0 },  /* -y */
+		{ 2, 3, 6 }, { 3, 7, 6 }   /* +y */
+	};
+	int base = *vert_count;
+	int i;
+
+	for (i = 0; i < 8; i++) {
+		verts[base + i].vx = (int16_t)(cx + corner[i][0] * sx);
+		verts[base + i].vy = (int16_t)(cy + corner[i][1] * sy);
+		verts[base + i].vz = (int16_t)(cz + corner[i][2] * sz);
+		verts[base + i].pad = 0;
+	}
+	*vert_count += 8;
+
+	for (i = 0; i < 12; i++) {
+		MeshTri *t = &tris[*tri_count];
+
+		t->v[0] = (uint16_t)(base + face[i][0]);
+		t->v[1] = (uint16_t)(base + face[i][1]);
+		t->v[2] = (uint16_t)(base + face[i][2]);
+		t->r = r;
+		t->g = g;
+		t->b = b;
+		t->pad = 0;
+		(*tri_count)++;
+	}
+}

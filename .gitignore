@@ -1,0 +1,32 @@
+# ---------------------------------------------------------------------------
+# Original Dreamcast disc image. NEVER commit this.
+# Sony/Sega assets are not ours to redistribute, and the decompilation only
+# reads the user's own disc at build time on their own machine.
+# ---------------------------------------------------------------------------
+sa1.chd
+*.chd
+*.gdi
+*.cdi
+*.cue
+*.bin
+*.iso
+
+# Extracted / converted game data (never committed, produced locally)
+data/raw/
+data/extracted/
+data/converted/
+
+# Build output
+build/
+out/
+*.exe
+*.elf
+*.map
+*.o
+*.a
+
+# Local toolchain, SDK and scratch space
+tools/
+.tmp/
+CMakeUserPresets.json
+compile_commands.json

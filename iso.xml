@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+	CD image layout for PSKatana, built by mkpsxiso.
+
+	Paths are relative to the build directory; anything from the source tree is
+	prepended with ${PROJECT_SOURCE_DIR} by CMake.
+-->
+<iso_project image_name="pskatana" cue_sheet="pskatana.cue">
+	<track type="data">
+		<identifiers
+			system          = "PLAYSTATION"
+			volume          = "PSKATANA"
+			volume_set      = "PSKATANA"
+			publisher       = "PSKATANA"
+			data_preparer   = "PSNOOBSD 0.24"
+			application     = "PLAYSTATION"
+			copyright       = "README.TXT;1"
+		/>
+
+		<directory_tree>
+			<file name="SYSTEM.CNF"  type="data" source="${PROJECT_SOURCE_DIR}/system.cnf" />
+			<file name="PSKATANA.EXE" type="data" source="pskatana.exe" />
+
+			<!-- Pad out the image so the data track is a sensible size for
+			     CD emulation and physical burns. -->
+			<dummy sectors="1024" />
+		</directory_tree>
+	</track>
+</iso_project>
