@@ -9,13 +9,13 @@ UV) and `LEVEL.COL` (the same triangles, for collision).
 Two compromises, both forced by hardware and both visible in the numbers the
 converter prints:
 
-* **One texture page at build time.** A meshset's material names a texture id,
-  and the land uses 46 of them. The PS1 renderer draws one page, so each
-  triangle's colour is the *average colour of its own texture* and the shared
-  page is a greyscale copy of the most used one: the beach keeps its bands of
-  white sand, wet tan and turquoise, and keeps the grain of the sand art, but
-  loses the fine detail of the other 45 pages. Per-material pages need the
-  renderer to switch `tpage` per primitive, which is a later step.
+* **Per-material pages, 33 of them.** A meshset's material names a texture id
+  and the land uses 46 of them; `pkat.atlas` packs the 33 best-backed ones into
+  their own VRAM windows and the renderer switches `tpage` per primitive, which
+  costs nothing because every packet carries `tpage` and `clut` anyway. Each
+  triangle's vertex colour is white so the page's own art shows through -- it
+  used to carry its texture's average colour, from when a single greyscale page
+  stood in for all 46, and that tinted the whole beach grey-green.
 * **Texture ids resolve by name.** The module's texlist holds the artists'
   names (`m128_sand001`, `m128_cos006`, ...), so a page is found in the PVM by
   the name the module gives it. A name that no page matches falls back to the
@@ -204,7 +204,15 @@ def convert(module, table=None, pages=None, uv_page=64, drop_alpha=128,
     if pages:
         for name, page in pages.items():
             if page:
-                colours[name] = _average_colour(page[2])
+                # White, because the page itself now carries the material's
+                # colour: the atlas keeps 33 of the land's pages, each with its
+                # own art and CLUT, so a GT3's vertex colour is a *modulator*
+                # there. Tinting each triangle with its texture's average was
+                # the right answer when one greyscale page stood in for all
+                # 46 -- and is what turned the beach grey-green once the real
+                # pages arrived, because it multiplied the art by a washed-out
+                # version of itself.
+                colours[name] = (255, 255, 255)
                 widths[name] = page[0]
 
     chunks = []

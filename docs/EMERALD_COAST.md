@@ -487,5 +487,18 @@ the last three sessions' guesswork into a list:
 * The slice was far too thin to stand on: raising the land budget from 2 400 to
   3 400 triangles (322 684 bytes of 327 680) makes the ground solid past the
   start, and a step over a hole now puts the player back at the start.
-* What is left is the look: the terrain renders as a smeared green band, so the
-  atlas's per-page UVs are not landing where the packed pages are.
+* What is left is the look, and it is not the UVs. Decoding the built `.ptx`
+  (`docs/shots/packed-pages.png`) shows the sand, grass, rock and water art
+  reaching VRAM intact with its own CLUTs, 33 pages for 33 materials and no
+  triangle left on a shared page; the UVs themselves are right too, with a
+  median span of 47 of a page's 64 texels per triangle, so only 2% of triangles
+  are sampling near a single texel. What was wrong was the *vertex colour*: each
+  triangle still carried its texture's average colour, which made sense when one
+  greyscale page stood in for all 46 and turned the beach grey-green once the
+  real pages arrived, because it multiplied the art by a washed-out copy of
+  itself. With white (`act1-white-vertex-colour.png`) the terrain comes up
+  saturated, but the smearing survives -- so the rest is affine texture mapping
+  over the handful of very large triangles that dominate the near view: 191 of
+  3 985 have areas past 4 000 units squared (a 63-unit edge, up to 99), and the
+  PS1 interpolates linearly across a triangle. Subdividing those at build time
+  is the fix, and it is why the Dreamcast's denser mesh does not swim.
