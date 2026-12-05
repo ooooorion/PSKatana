@@ -92,6 +92,11 @@ if(PSKatana_STAGE AND EXISTS "${PSKatana_STAGE_MODULE}" AND PSKatana_STAGE_PVMS)
 		list(APPEND PSKatana_STAGE_ARGS --pvm "${PVM}")
 	endforeach()
 	message(STATUS "Stage: Emerald Coast from ${PSKatana_STAGE_MODULE}")
+	# The act's land is 16 361 triangles, of which the archive can hold a
+	# fraction. 3 600 keeps the ground solid well past the start, which the thin
+	# 2 400 slice did not: act 1 begins on its land's edge, so a player who slid
+	# a step backwards fell out of the world.
+	list(APPEND PSKatana_STAGE_ARGS --triangles 3400)
 	message(STATUS "Textures: ${PSKatana_STAGE_PVMS}")
 	if(EXISTS "${PSKatana_STAGE_PROPS_PVM}" AND PSKatana_STAGE_SETS)
 		list(APPEND PSKatana_STAGE_ARGS

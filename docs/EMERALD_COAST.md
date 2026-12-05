@@ -459,3 +459,33 @@ in order of cost:
 * It does not claim any of this is verified. There is no PS1 emulator on this
   machine: the texture decode is checked against the real bytes (page counts,
   names, mip-chain lengths, quantise error) and the rest is arithmetic.
+
+## Looking at it
+
+`tools/shot.ps1` captures a frame, because none of the numbers above say whether
+the thing looks like Emerald Coast:
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/shot.ps1 `
+        -Game .tmp/build/pskatana.cue -Seconds 18 -Out .tmp/shot.png
+
+It boots the emulator at 320x240 on the software renderer (a Vulkan or D3D11
+surface comes back black from `PrintWindow`, and the software path is the honest
+picture with no upscaling filter), waits, then copies the window's client area
+into a PNG, trying `PrintWindow` with the DWM full-content flag, client-only and
+plain before keeping whichever capture has the most distinct colours. The F10
+screenshot key would be the obvious route and is not used: that means
+synthesising keystrokes, and a window copy is not input.
+
+The first frame it produced (`docs/shots/act1-first-frame.png`) is what turned
+the last three sessions' guesswork into a list:
+
+* `GND 0` under the player and `POS y` falling with the camera following it
+  down: act 1 starts on the edge of its land, the shipped slice ended 48 units
+  behind the start, and the player slid off that edge and fell under the
+  terrain -- so the camera looked at culled backfaces and the screen was empty
+  sky while 2 663 triangles were in the display list.
+* The slice was far too thin to stand on: raising the land budget from 2 400 to
+  3 400 triangles (322 684 bytes of 327 680) makes the ground solid past the
+  start, and a step over a hole now puts the player back at the start.
+* What is left is the look: the terrain renders as a smeared green band, so the
+  atlas's per-page UVs are not landing where the packed pages are.
