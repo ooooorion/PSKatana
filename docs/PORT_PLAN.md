@@ -37,24 +37,45 @@ The engine pieces every later milestone depends on:
 - runtime 4-bit texture + CLUT upload, so assets need no special-case path
 - chase camera with a fixed-point view matrix built on the CPU, not the SDK
 
-### M2 — Controller and collision (in progress)
-Player movement, jump and ground snapping against the analytic height field.
-Next: replace the analytic field with quantised stage collision (see below),
-and port SA1's actual player state machine (grounded / slope / air / roll /
-spindash) with its constants converted to per-frame units.
+### M2 — Controller and collision (done)
+`src/game/player.c` follows the structure of the decompilation's
+`player_accel_ground` + `player_apply_accel`: speed is decomposed into the
+surface's own frame (forward, normal, lateral), gravity is resolved into it, and
+acceleration, drag, resistance past the top speed and lateral grip all act on
+those components. Slopes therefore accelerate the player without being special
+cased, which is what the loop and half-pipe will need.
 
-### M3 — Asset pipeline
-Disc → PS1. Documented in [ASSET_PIPELINE.md](ASSET_PIPELINE.md).
-- `dumpsxiso`/`chdman` the user's own disc into `data/raw/` (never committed)
-- `.nj` / Ninja model → packed, quantised, GTE-ready geometry
-- `.pvm`/`.pvr` textures → 4-bit 64x64 tiles + 16-colour CLUT, re-quantised
-- PVL collision → 16-bit quantised triangle soup with a per-cell grid
-- ADX → VAG (SPU ADPCM) or CD-DA
+Collision (`src/game/collide.c`) is a uniform grid over quantised triangles:
+ground by barycentric test plus plane evaluation, walls by closest-point
+push-out with two relaxation passes, and a column query for the camera.
 
-### M4 — One level end to end
-Emerald Coast: a playable slice with Sonic, the loop, the beach geometry and one
-badnik. Success criteria: boots from the disc, 30 fps minimum, loads in under
-15 s, complete start-to-goal run.
+Implemented: ground/air/roll/spin-dash states, jump with hold, wall response,
+landing, ground snapping, camera occlusion pull-in.
+
+Still open: loops and ceilings (needs the normal-based attachment the original
+uses), slope `level` modifiers beyond the flat/steep split, and the per-
+character constant tables, which live in disc data rather than in the C.
+
+### M3 — Asset pipeline (done)
+`tools/pkat/` converts and packs; the game loads one archive from the disc.
+- `.tim` — 4-bit 64x64 page + 16-colour CLUT, median-cut quantised
+- `.gmd` — GTE-ready triangles, flat colour, per-corner UVs, 16-bit positions
+- `.col` — quantised collision soup, bucketed into a 512-unit grid
+- `.pka` — the archive: one CD read fills a resident buffer, no allocator
+- `--verify` re-parses everything and cross-checks that collision describes
+exactly the surface being drawn (currently 1.0 unit, the int16 rounding)
+
+Still open (needs real files): the Dreamcast-side parsers. `.nj`/Ninja → `.gmd`,
+`.pvm`/`.pvr` → `.tim`, PVL → `.col`, ADX → VAG. The output formats and the
+runtime are settled, so those parsers are a contained job — but they need the
+user's disc extracted with `chdman`/`dumpsxiso` first, which the build
+deliberately does not do on its own.
+
+### M4 — One level end to end (in progress)
+A playable stage exists and loads from the disc, but its geometry is generated
+by `tools/pkat/level.py` rather than converted. Success criteria for the real
+thing: Emerald Coast converted, Sonic, the loop, one badnik, 30 fps minimum,
+loads in under 15 s, complete start-to-goal run.
 
 ### M5 — Systems around the level
 Title screen, save blocks on a memory card, stage select, audio driver, and the

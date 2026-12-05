@@ -25,8 +25,14 @@ out/
 *.o
 *.a
 
-# Local toolchain, SDK and scratch space
-tools/
+# Local toolchain and SDK, but tools/pkat is project source and is tracked.
+tools/psn00bsdk/
+tools/toolchain/
+tools/sdk/
 .tmp/
 CMakeUserPresets.json
 compile_commands.json
+
+# Python bytecode from the asset pipeline
+__pycache__/
+*.pyc

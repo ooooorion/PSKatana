@@ -2,9 +2,9 @@
  * PSKatana - chase camera
  *
  * Sonic Adventure's camera sits behind and above Sonic, follows his facing
- * with a lag, and lets the shoulder buttons orbit it. This is that behaviour,
- * minus the collision pass (which needs the stage collision from M3 to be
- * meaningful): for now the camera is only clamped above the terrain.
+ * with a lag, and lets the shoulder buttons orbit it. This is that behaviour
+ * plus the part that matters in a level: it will not put the camera inside a
+ * hill.
  */
 
 #include <stdint.h>
@@ -13,26 +13,29 @@
 
 #include "camera.h"
 #include "player.h"
-#include "world.h"
+#include "collide.h"
 #include "../core/fixed.h"
 
 #define CAM_DISTANCE 1000
-#define CAM_HEIGHT   300
 #define CAM_PITCH    14
-#define CAM_LAG      3   /* of 8: how fast the yaw follows the player */
+#define CAM_LAG      3      /* of 8: how fast the yaw follows the player */
 #define CAM_TARGET_Y 140
+#define CAM_MIN_Y    90     /* clearance to keep above the ground */
 
 void camera_init(Camera *c) {
 	c->yaw = 0;
 	c->pitch = CAM_PITCH;
 	c->pos.vx = 0;
-	c->pos.vy = CAM_HEIGHT;
+	c->pos.vy = 300;
 	c->pos.vz = -CAM_DISTANCE;
 }
 
 void camera_update(Camera *c, const Player *p, uint16_t buttons) {
-	int32_t diff, ground, cy, sy;
-	int32_t target_y = p->pos.vy + CAM_TARGET_Y;
+	int32_t diff, target_y, ground;
+	int32_t cy, sy, dist;
+	int     step;
+
+	target_y = p->pos.vy + CAM_TARGET_Y;
 
 	/* Shortest signed difference around the 256 step circle. */
 	diff = (int32_t)((p->yaw - c->yaw) & ANG_MASK);
@@ -46,20 +49,33 @@ void camera_update(Camera *c, const Player *p, uint16_t buttons) {
 	if (buttons & PAD_R1)
 		c->yaw = (c->yaw - 4) & ANG_MASK;
 
-	c->pitch = CAM_PITCH + ((p->grounded ? 0 : 4));
+	c->pitch = CAM_PITCH + (p->grounded ? 0 : 4);
 
 	cy = ang_cos(c->yaw);
 	sy = ang_sin(c->yaw);
 
-	/* Forward is (sin, cos), so the camera sits behind along -forward. */
-	c->pos.vx = p->pos.vx - fp_mul(sy, CAM_DISTANCE);
-	c->pos.vz = p->pos.vz - fp_mul(cy, CAM_DISTANCE);
-	c->pos.vy = target_y + fp_mul(ang_sin(c->pitch), CAM_DISTANCE);
+	/* Pull the camera in until the segment from the player's head to it is
+	 * clear of the ground. Sampling the column is enough for terrain and is
+	 * far cheaper than a real ray/triangle intersection. */
+	dist = CAM_DISTANCE;
+	for (step = 8; step >= 2; step--) {
+		int32_t d = CAM_DISTANCE * step / 8;
+		int32_t x = p->pos.vx - fp_mul(sy, d);
+		int32_t z = p->pos.vz - fp_mul(cy, d);
+		int32_t y = target_y + fp_mul(ang_sin(c->pitch), d);
 
-	/* Keep the camera out of the ground. */
-	ground = world_height(c->pos.vx, c->pos.vz) + CAM_HEIGHT / 2;
-	if (c->pos.vy < ground)
-		c->pos.vy = ground;
+		if (collide_column(x, z, &ground) && y < ground + CAM_MIN_Y) {
+			dist = d * 3 / 4;
+			continue;
+		}
+		dist = d;
+		break;
+	}
 
-	(void)CAM_HEIGHT;
+	c->pos.vx = p->pos.vx - fp_mul(sy, dist);
+	c->pos.vz = p->pos.vz - fp_mul(cy, dist);
+	c->pos.vy = target_y + fp_mul(ang_sin(c->pitch), dist);
+
+	if (collide_column(c->pos.vx, c->pos.vz, &ground) && c->pos.vy < ground + CAM_MIN_Y)
+		c->pos.vy = ground + CAM_MIN_Y;
 }

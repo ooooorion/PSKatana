@@ -1,9 +1,9 @@
 /*
  * PSKatana - entry point
  *
- * M1/M2 target build: the engine skeleton of the port. It boots from a disc,
- * renders a GTE lit and textured world through an ordering table, drives a
- * camera and a player controller on PS1 budgets, and reports what it costs.
+ * M1/M2/M3 target build: a stage whose geometry, collision and texture are all
+ * converted assets loaded from the disc, driven by a controller ported from
+ * Sonic Adventure's own player step.
  */
 
 #include <stdint.h>
@@ -15,31 +15,46 @@
 
 #include "ps1/render.h"
 #include "ps1/pad.h"
+#include "ps1/cd.h"
 #include "core/fixed.h"
-#include "game/world.h"
+#include "game/asset.h"
+#include "game/level.h"
+#include "game/collide.h"
 #include "game/player.h"
 #include "game/camera.h"
 
 static Player g_player;
 static Camera g_cam;
 static MATRIX g_view;
-static char   g_hud[2][64];
+static char   g_hud[4][64];
+static int    g_boot_error;
 
-/* Frames counter, only used to alternate the HUD line so a stale value is
- * never misread as a current one. */
-static int g_frame;
+static void format_hud(int tris) {
+	int32_t speed = g_player.vel.vx >> FP_SHIFT;
 
-static void update_hud(int tris) {
-	/* Positions are 20.12; print them in whole world units. */
-	int px = g_player.pos.vx / FP_ONE;
-	int py = g_player.pos.vy / FP_ONE;
-	int pz = g_player.pos.vz / FP_ONE;
+	sprintf(g_hud[0], "PSKATANA  M3  STAGE FROM DISC");
 
-	sprintf(g_hud[0], "PSKATANA  PS1 TARGET BUILD");
-	(void)py;
-	sprintf(g_hud[1], "TRIS %d  POS %d %d  SPD %d", tris, px, pz,
-	        isqrt32(g_player.vel.vx * g_player.vel.vx +
-	                g_player.vel.vz * g_player.vel.vz) / 16);
+	if (g_boot_error) {
+		sprintf(g_hud[1], "BOOT ERROR %d", g_boot_error);
+		sprintf(g_hud[2], "ASSETS %d BYTES %d", asset_count(), asset_bytes_used());
+		g_hud[3][0] = 0;
+		return;
+	}
+
+	(void)speed;
+	sprintf(g_hud[1], "%s TRIS %d/%d", player_state_name(&g_player), tris,
+	        level_triangle_count());
+	sprintf(g_hud[2], "POS %d %d %d", g_player.pos.vx, g_player.pos.vy, g_player.pos.vz);
+	sprintf(g_hud[3], "STAGE %dB  HITS %d", asset_bytes_used(), g_player.impacts);
+}
+
+static void draw_hud(void) {
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		if (g_hud[i][0])
+			render_text(8, 8 + i * 10, 0, g_hud[i]);
+	}
 }
 
 int main(void) {
@@ -47,9 +62,22 @@ int main(void) {
 
 	render_init(24, 48, 84);
 	pad_init();
-	world_init();
-	player_init(&g_player, 0, 0);
-	camera_init(&g_cam);
+
+	g_boot_error = asset_init();
+	if (!g_boot_error)
+		g_boot_error = level_load();
+
+	if (!g_boot_error) {
+		player_init(&g_player, 0, 0);
+		camera_init(&g_cam);
+	} else {
+		g_player.pos.vx = 0;
+		g_player.pos.vy = 0;
+		g_player.pos.vz = 0;
+		g_player.yaw = 0;
+		g_player.state = PLAYER_STAND;
+		camera_init(&g_cam);
+	}
 
 	for (;;) {
 		uint16_t buttons = pad_read();
@@ -61,16 +89,15 @@ int main(void) {
 
 		render_frame_begin();
 
-		tris = world_draw(&g_view, g_player.pos.vx, g_player.pos.vz);
+		tris = 0;
+		if (!g_boot_error)
+			tris += level_draw(&g_view, g_player.pos.vx, g_player.pos.vz);
 		tris += player_draw(&g_player, &g_view);
 
-		update_hud(tris);
-		render_text(8, 8, 0, g_hud[0]);
-		render_text(8, 18, 0, g_hud[1]);
+		format_hud(tris);
+		draw_hud();
 
 		render_frame_end();
-
-		g_frame++;
 	}
 
 	return 0;

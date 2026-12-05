@@ -1,7 +1,11 @@
-# Asset pipeline (design)
+# Asset pipeline
 
-Nothing here is implemented yet. This is the contract the M3 tools will meet,
-written down before the code exists.
+The PS1 side of this document is **implemented** in `tools/pkat` and the
+`src/game/asset.c` / `src/game/level.c` / `src/game/collide.c` loaders: TIM,
+GTE mesh, quantised collision and the archive all exist, and the build
+cross-checks that collision describes the same surface as the drawn geometry.
+What is *not* implemented is the left-hand side — the Dreamcast format parsers
+(`.nj`, `.pvm`, PVL, ADX) — because those need the user's disc extracted first.
 
 The pipeline runs against **the user's own disc**. `sa1.chd` is git-ignored;
 extracted data lands in `data/raw/` and is never committed.

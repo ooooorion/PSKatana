@@ -39,6 +39,17 @@ configure() {
 
 CMAKE_CMD="${CMAKE_CMD:-cmake}"
 
+# An MSYS2-hosted cmake translates paths through its own root and cannot see
+# this tree, so prefer the Python package's native build when that is what is
+# on PATH. (On a normal Windows or Linux box `cmake` is native and is used.)
+case "$(command -v cmake 2>/dev/null)" in
+	/usr/bin/*|/opt/*)
+		if python -c "import cmake" >/dev/null 2>&1; then
+			CMAKE_CMD="python -m cmake"
+		fi
+		;;
+esac
+
 if ! configure "$CMAKE_CMD"; then
 	# An MSYS2-hosted cmake translates paths through its own root and cannot
 	# see this tree. If the Python cmake package is installed it is a native

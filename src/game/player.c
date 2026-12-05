@@ -1,14 +1,20 @@
 /*
- * PSKatana - player
+ * PSKatana - player implementation
  *
- * Constants are per frame at 60 Hz and are hand converted from Sonic
- * Adventure's own values (acceleration, friction, top speed, jump force,
- * gravity). They are deliberately not the Dreamcast numbers scaled by time:
- * the PS1 build runs a fixed 60 Hz step and the feel is retuned against that.
+ * Structure, per step:
  *
- * The model is a placeholder assembled from boxes. It exists to prove the
- * character pipeline and to give the camera something to chase; the real model
- * comes out of the M3 converter.
+ *   1. read the ground under the player and build its frame (forward along the
+ *      surface, normal, lateral)
+ *   2. decompose the velocity into that frame
+ *   3. accumulate acceleration in the frame: gravity, the stick, drag,
+ *      resistance past the top speed, lateral grip
+ *   4. recompose the velocity and integrate
+ *   5. resolve walls, then re-snap to the ground or fall
+ *
+ * That is the shape of `player_accel_ground` + `player_apply_accel` in the
+ * decompilation. The constants are PSKatana's own: Sonic Adventure keeps its
+ * per-character tables in disc data, so they are retuned here rather than
+ * copied.
  */
 
 #include <stdint.h>
@@ -19,21 +25,38 @@
 
 #include "player.h"
 #include "mesh.h"
-#include "world.h"
+#include "collide.h"
 #include "camera.h"
 #include "../ps1/render.h"
 #include "../core/fixed.h"
 
-#define ACCEL        3   /* units/frame^2 */
-#define FRICTION     4
-#define AIR_ACCEL    2
-#define MAX_SPEED   34   /* ~2040 units/second */
-#define JUMP_FORCE  30
-#define GRAVITY      2
+/* Speeds are Q12: FP_ONE is one world unit per frame, i.e. 60 units/s. */
+#define TOP_SPEED     (34 * FP_ONE)
+#define RUNNING_SPEED (26 * FP_ONE)
+#define TROT_SPEED    (14 * FP_ONE)
 
-#define WORLD_LIMIT 20000
+#define GROUND_ACCEL  4800
+#define AIR_ACCEL     3200
+#define GROUND_DRAG   (-2600)
+#define BRAKE_DRAG    (-6500)
+#define AIR_BRAKE     (-1800)
+#define RESIST_SHIFT  3      /* fraction of the excess over TOP_SPEED shed */
 
-/* Nine boxes: torso, head, muzzle, two ears, two gloves, two shoes. */
+#define GRAVITY       8192   /* 2 units per frame squared */
+#define JUMP_SPEED    (30 * FP_ONE)
+#define JUMP_HOLD_MAX 12
+#define JUMP_HOLD_ADD 900
+
+#define SNAP          64     /* how far the ground pulls the player down */
+#define WALL_RADIUS   34
+#define BODY_HEIGHT   210
+#define TURN_RATE     14     /* 256ths of a turn per frame */
+
+#define ROLL_UNCURL   (8 * FP_ONE)
+#define SPINDASH_MAX  8
+#define FALL_LIMIT    (24 * FP_ONE)
+
+/* Nine boxes again, but rebuilt each frame so the limbs can swing. */
 #define MODEL_BOXES 9
 #define MODEL_VERTS (MODEL_BOXES * 8)
 #define MODEL_TRIS  (MODEL_BOXES * 12)
@@ -42,9 +65,76 @@ static SVECTOR model_verts[MODEL_VERTS];
 static MeshTri model_tris[MODEL_TRIS];
 static Mesh    model;
 
-/* Yaw of a direction vector, by direct search over the angle table. Cheap at
- * 256 lookups per frame and impossible to get a quadrant wrong; replaced by a
- * proper atan2 when the camera starts needing it every frame. */
+/* --- ground frame ------------------------------------------------------- */
+
+typedef struct {
+	int32_t f[3];   /* forward, along the surface */
+	int32_t n[3];   /* surface normal */
+	int32_t l[3];   /* lateral */
+} GroundFrame;
+
+static void normalise3(int32_t *x, int32_t *y, int32_t *z) {
+	int32_t sumsq = ((*x * *x) >> FP_SHIFT) + ((*y * *y) >> FP_SHIFT) + ((*z * *z) >> FP_SHIFT);
+	int32_t len = isqrt32(sumsq) << 6;
+
+	if (len <= 0)
+		return;
+	*x = (int32_t)(((int64_t)*x << FP_SHIFT) / len);
+	*y = (int32_t)(((int64_t)*y << FP_SHIFT) / len);
+	*z = (int32_t)(((int64_t)*z << FP_SHIFT) / len);
+}
+
+static void frame_build(GroundFrame *fr, int32_t yaw, const SVECTOR *normal) {
+	int32_t nx = normal->vx, ny = normal->vy, nz = normal->vz;
+	int32_t fx = ang_sin(yaw), fy = 0, fz = ang_cos(yaw);
+	int32_t dot;
+
+	fr->n[0] = nx;
+	fr->n[1] = ny;
+	fr->n[2] = nz;
+
+	/* Project the facing onto the surface, then normalise. */
+	dot = fp_mul(nx, fx) + fp_mul(ny, fy) + fp_mul(nz, fz);
+	fx -= fp_mul(nx, dot);
+	fy -= fp_mul(ny, dot);
+	fz -= fp_mul(nz, dot);
+	normalise3(&fx, &fy, &fz);
+
+	fr->f[0] = fx;
+	fr->f[1] = fy;
+	fr->f[2] = fz;
+
+	/* l = n x f */
+	fr->l[0] = fp_mul(ny, fz) - fp_mul(nz, fy);
+	fr->l[1] = fp_mul(nz, fx) - fp_mul(nx, fz);
+	fr->l[2] = fp_mul(nx, fy) - fp_mul(ny, fx);
+}
+
+static int32_t frame_dot(const int32_t *a, const VECTOR *v) {
+	return fp_mul(a[0], v->vx) + fp_mul(a[1], v->vy) + fp_mul(a[2], v->vz);
+}
+
+static void frame_compose(GroundFrame *fr, int32_t sf, int32_t sn, int32_t sl, VECTOR *out) {
+	out->vx = fp_mul(fr->f[0], sf) + fp_mul(fr->n[0], sn) + fp_mul(fr->l[0], sl);
+	out->vy = fp_mul(fr->f[1], sf) + fp_mul(fr->n[1], sn) + fp_mul(fr->l[1], sl);
+	out->vz = fp_mul(fr->f[2], sf) + fp_mul(fr->n[2], sn) + fp_mul(fr->l[2], sl);
+}
+
+/* --- helpers ------------------------------------------------------------ */
+
+static int32_t turn_toward(int32_t current, int32_t target, int32_t rate) {
+	int32_t diff = (int32_t)((target - current) & ANG_MASK);
+
+	if (diff > 128)
+		diff -= 256;
+	if (diff > rate)
+		diff = rate;
+	if (diff < -rate)
+		diff = -rate;
+	return (current + diff) & ANG_MASK;
+}
+
+/* Yaw of a direction by direct search over the angle table. */
 static int32_t yaw_from_dir(int32_t x, int32_t z) {
 	int32_t a, best = 0, best_dot = -0x7fffffff;
 
@@ -59,33 +149,42 @@ static int32_t yaw_from_dir(int32_t x, int32_t z) {
 	return best;
 }
 
-void player_init(Player *p, int32_t x, int32_t z) {
+static int32_t speed_of(const VECTOR *v) {
+	int32_t sq = ((v->vx * v->vx) >> FP_SHIFT) + ((v->vz * v->vz) >> FP_SHIFT);
+
+	return isqrt32(sq) << 6;
+}
+
+/* --- model -------------------------------------------------------------- */
+
+static void build_model(int32_t anim, int32_t speed, int32_t airborne) {
 	int vc = 0, tc = 0;
+	int32_t swing = fp_mul(ang_sin(anim), 26);
+	int32_t lift = (iabs(fp_mul(ang_sin(anim), 26))) / 3;
+	int32_t arm = fp_mul(ang_sin(anim + 128), 18);
 
-	p->pos.vx = x;
-	p->pos.vy = world_height(x, z);
-	p->pos.vz = z;
-	p->vel.vx = 0;
-	p->vel.vy = 0;
-	p->vel.vz = 0;
-	p->yaw = 0;
-	p->grounded = 1;
-	p->anim = 0;
-	p->jump_hold = 0;
+	if (airborne) {
+		/* Tucked in the air: legs forward, arms back. */
+		swing = 16;
+		arm = -14;
+		lift = 8;
+	} else if (speed < TROT_SPEED) {
+		swing = 0;
+		arm = 0;
+		lift = 0;
+	}
 
-	/* Blue body and head, white gloves, red shoes, tan muzzle. Proportions are
-	 * Sonic Adventure's, roughly: head nearly as large as the torso. */
+	(void)speed;
+
 	mesh_add_box(model_verts, model_tris, &vc, &tc,    0, 112,   0, 34, 46, 28,  28,  78, 208);
 	mesh_add_box(model_verts, model_tris, &vc, &tc,    0, 196,   0, 46, 40, 40,  34,  86, 214);
 	mesh_add_box(model_verts, model_tris, &vc, &tc,    0, 182, -34, 22, 16, 14, 226, 200, 150);
 	mesh_add_box(model_verts, model_tris, &vc, &tc,  -40, 240,   0, 15, 26, 10,  34,  86, 214);
 	mesh_add_box(model_verts, model_tris, &vc, &tc,   40, 240,   0, 15, 26, 10,  34,  86, 214);
-	mesh_add_box(model_verts, model_tris, &vc, &tc,  -46,  86,   0, 14, 14, 14, 236, 236, 236);
-	mesh_add_box(model_verts, model_tris, &vc, &tc,   46,  86,   0, 14, 14, 14, 236, 236, 236);
-
-	/* Shoes: the second visible pair, low and forward. */
-	mesh_add_box(model_verts, model_tris, &vc, &tc,  -26,  14,  -6, 24, 14, 40, 214,  30,  30);
-	mesh_add_box(model_verts, model_tris, &vc, &tc,   26,  14,  -6, 24, 14, 40, 214,  30,  30);
+	mesh_add_box(model_verts, model_tris, &vc, &tc,  -46,  86, arm, 14, 14, 14, 236, 236, 236);
+	mesh_add_box(model_verts, model_tris, &vc, &tc,   46,  86, -arm, 14, 14, 14, 236, 236, 236);
+	mesh_add_box(model_verts, model_tris, &vc, &tc,  -26, 14 + lift, -6 + swing, 24, 14, 40, 214, 30, 30);
+	mesh_add_box(model_verts, model_tris, &vc, &tc,   26, 14, -6 - swing, 24, 14, 40, 214, 30, 30);
 
 	model.verts = model_verts;
 	model.vert_count = vc;
@@ -93,97 +192,305 @@ void player_init(Player *p, int32_t x, int32_t z) {
 	model.tri_count = tc;
 }
 
+/* --- lifecycle ---------------------------------------------------------- */
+
+void player_init(Player *p, int32_t x, int32_t z) {
+	GroundHit hit;
+
+	p->pos.vx = x;
+	p->pos.vz = z;
+	p->pos.vy = 0;
+	if (collide_ground(x, z, 0x7fffffff, 0, &hit)) {
+		p->pos.vy = hit.y;
+		p->normal = hit.normal;
+		p->level = hit.level;
+	}
+
+	p->vel.vx = 0;
+	p->vel.vy = 0;
+	p->vel.vz = 0;
+	p->yaw = 0;
+	p->grounded = 1;
+	p->normal.vx = 0;
+	p->normal.vy = (int16_t)FP_ONE;
+	p->normal.vz = 0;
+	p->normal.pad = 0;
+	p->level = FP_ONE;
+	p->state = PLAYER_STAND;
+	p->anim = 0;
+	p->jump_held = 0;
+	p->spindash = 0;
+	p->air_frames = 0;
+	p->impacts = 0;
+}
+
+const char *player_state_name(const Player *p) {
+	switch (p->state) {
+	case PLAYER_GROUND:   return "GROUND";
+	case PLAYER_AIR:      return "AIR";
+	case PLAYER_ROLL:     return "ROLL";
+	case PLAYER_SPINDASH: return "SPINDASH";
+	default:              return "STAND";
+	}
+}
+
+/* --- step --------------------------------------------------------------- */
+
 void player_update(Player *p, uint16_t buttons, int32_t cam_yaw) {
-	int32_t ix = 0, iz = 0;
-	int32_t ax, az;
+	GroundFrame fr;
+	GroundHit   hit;
+	int32_t     sf = 0, sn = 0, sl = 0;
+	int32_t     acc_f = 0, acc_n = 0, acc_l = 0;
+	int32_t     stick_fx = 0, stick_fz = 0;
+	int         stick = 0;
+	int32_t     ground_y;
+	int         on_ground;
 
-	if (buttons & PAD_UP)    iz += FP_ONE;
-	if (buttons & PAD_DOWN)  iz -= FP_ONE;
-	if (buttons & PAD_LEFT)  ix -= FP_ONE;
-	if (buttons & PAD_RIGHT) ix += FP_ONE;
+	on_ground = collide_ground(p->pos.vx, p->pos.vz, p->pos.vy, SNAP, &hit);
+	if (on_ground && p->grounded) {
+		p->normal = hit.normal;
+		p->level = hit.level;
+		p->pos.vy = hit.y;
+	} else if (on_ground && !p->grounded && p->vel.vy <= 0) {
+		/* Landed. */
+		p->normal = hit.normal;
+		p->level = hit.level;
+		p->pos.vy = hit.y;
+		p->grounded = 1;
+		p->state = (buttons & PAD_DOWN) ? PLAYER_ROLL : PLAYER_GROUND;
+		p->air_frames = 0;
+		/* Kill the component of velocity into the surface so the player does
+		 * not bounce or stick. */
+		{
+			GroundFrame land;
+			int32_t     vn;
 
-	/* Camera relative: forward is (sin, cos) of the camera yaw, right is
-	 * (cos, -sin). */
-	if (ix || iz) {
-		int32_t dx = fp_mul(ang_sin(cam_yaw), iz) + fp_mul(ang_cos(cam_yaw), ix);
-		int32_t dz = fp_mul(ang_cos(cam_yaw), iz) - fp_mul(ang_sin(cam_yaw), ix);
-		int32_t len = isqrt32(fp_mul(dx, dx) + fp_mul(dz, dz));
-		int32_t acc = p->grounded ? ACCEL : AIR_ACCEL;
-
-		if (len > 0) {
-			dx = (int32_t)(((int64_t)dx << FP_SHIFT) / len);
-			dz = (int32_t)(((int64_t)dz << FP_SHIFT) / len);
-		}
-		p->vel.vx += fp_mul(dx, acc);
-		p->vel.vz += fp_mul(dz, acc);
-
-		if (p->grounded)
-			p->yaw = yaw_from_dir(dx, dz);
-	} else if (p->grounded) {
-		/* Friction, applied so it can never reverse the velocity. */
-		ax = iabs(p->vel.vx);
-		az = iabs(p->vel.vz);
-
-		if (ax <= FRICTION) p->vel.vx = 0;
-		else p->vel.vx -= (p->vel.vx > 0) ? FRICTION : -FRICTION;
-
-		if (az <= FRICTION) p->vel.vz = 0;
-		else p->vel.vz -= (p->vel.vz > 0) ? FRICTION : -FRICTION;
-	}
-
-	/* Speed cap, applied to the horizontal magnitude. */
-	{
-		int32_t mag = isqrt32(p->vel.vx * p->vel.vx + p->vel.vz * p->vel.vz);
-
-		if (mag > MAX_SPEED) {
-			p->vel.vx = (int32_t)(((int64_t)p->vel.vx * MAX_SPEED) / mag);
-			p->vel.vz = (int32_t)(((int64_t)p->vel.vz * MAX_SPEED) / mag);
+			frame_build(&land, p->yaw, &p->normal);
+			vn = frame_dot(land.n, &p->vel);
+			if (vn < 0) {
+				p->vel.vx -= fp_mul(land.n[0], vn);
+				p->vel.vy -= fp_mul(land.n[1], vn);
+				p->vel.vz -= fp_mul(land.n[2], vn);
+			}
 		}
 	}
 
-	if ((buttons & PAD_CROSS) && p->grounded) {
-		p->vel.vy = JUMP_FORCE;
-		p->grounded = 0;
+	ground_y = on_ground ? hit.y : p->pos.vy;
+
+	frame_build(&fr, p->yaw, &p->normal);
+
+	/* Stick direction, relative to the camera. */
+	if (buttons & PAD_UP)    stick_fz += FP_ONE;
+	if (buttons & PAD_DOWN)  stick_fz -= FP_ONE;
+	if (buttons & PAD_LEFT)  stick_fx -= FP_ONE;
+	if (buttons & PAD_RIGHT) stick_fx += FP_ONE;
+	stick = (stick_fx || stick_fz);
+
+	if (stick) {
+		int32_t ix = fp_mul(ang_sin(cam_yaw), stick_fz) + fp_mul(ang_cos(cam_yaw), stick_fx);
+		int32_t iz = fp_mul(ang_cos(cam_yaw), stick_fz) - fp_mul(ang_sin(cam_yaw), stick_fx);
+		int32_t target = yaw_from_dir(ix, iz);
+
+		/* Holding back on the ground brakes instead of turning round at
+		 * speed; that is what keeps the run readable. */
+		p->yaw = turn_toward(p->yaw, target, TURN_RATE);
 	}
 
-	p->vel.vy -= GRAVITY;
+	/* --- ground --- */
+	if (p->grounded && p->state != PLAYER_SPINDASH) {
+		int32_t gf, gn, gl;
 
-	p->pos.vx = iclamp(p->pos.vx + p->vel.vx, -WORLD_LIMIT, WORLD_LIMIT);
-	p->pos.vz = iclamp(p->pos.vz + p->vel.vz, -WORLD_LIMIT, WORLD_LIMIT);
-	p->pos.vy += p->vel.vy;
+		sf = frame_dot(fr.f, &p->vel);
+		sn = frame_dot(fr.n, &p->vel);
+		sl = frame_dot(fr.l, &p->vel);
 
+		/* Gravity, resolved into the surface's own axes. A slope with the
+		 * normal tilted forward therefore accelerates the player. */
+		gf = -fp_mul(GRAVITY, fr.f[1]);
+		gn = -fp_mul(GRAVITY, fr.n[1]);
+		gl = -fp_mul(GRAVITY, fr.l[1]);
+
+		acc_f += gf;
+		acc_n += gn;
+		acc_l += gl;
+
+		if (p->state == PLAYER_ROLL) {
+			/* Rolling: the stick is out of the loop and gravity does the work,
+			 * with only a light drag against the direction of travel. */
+			acc_l -= sl >> 2;
+			acc_f += (sf > 0) ? -900 : 900;
+			if (iabs(sf) < ROLL_UNCURL)
+				p->state = PLAYER_GROUND;
+		} else {
+			if (stick) {
+				/* Full acceleration on flat ground, less on steep surfaces,
+				 * which is the `level` ladder in the original. */
+				if (p->level > 2000)
+					acc_f += fp_mul(GROUND_ACCEL, FP_ONE);
+				else
+					acc_f += fp_mul(GROUND_ACCEL, FP_ONE) / 2;
+			} else {
+				acc_f += (sf > 0) ? GROUND_DRAG : BRAKE_DRAG;
+			}
+
+			/* Lateral grip. */
+			acc_l -= sl >> 2;
+
+			/* Resistance past the top speed, so momentum decays rather than
+			 * being clamped. */
+			if (sf > TOP_SPEED)
+				acc_f -= (sf - TOP_SPEED) >> RESIST_SHIFT;
+		}
+
+		sf += acc_f;
+		sn += acc_n;
+		sl += acc_l;
+
+		/* Stop creep so the player comes to rest instead of sliding forever. */
+		if (!stick && iabs(sf) < (FP_ONE / 2))
+			sf = 0;
+		if (iabs(sl) < (FP_ONE / 4))
+			sl = 0;
+
+		if (sf > TOP_SPEED * 2)
+			sf = TOP_SPEED * 2;
+
+		/* Crouch to roll while running, and spin-dash from standing. */
+		if ((buttons & PAD_DOWN) && !stick && p->state == PLAYER_GROUND &&
+		    iabs(sf) > RUNNING_SPEED) {
+			p->state = PLAYER_ROLL;
+		}
+		if ((buttons & PAD_DOWN) && iabs(sf) < (FP_ONE * 2) &&
+		    p->state == PLAYER_GROUND) {
+			p->state = PLAYER_SPINDASH;
+			p->spindash = 0;
+		}
+
+		if ((buttons & PAD_CROSS) && p->state != PLAYER_SPINDASH) {
+			sn = JUMP_SPEED;
+			p->grounded = 0;
+			p->state = PLAYER_AIR;
+			p->jump_held = JUMP_HOLD_MAX;
+			p->air_frames = 0;
+		}
+
+		frame_compose(&fr, sf, sn, sl, &p->vel);
+	} else if (!p->grounded) {
+		/* --- air --- */
+		p->air_frames++;
+
+		if (stick) {
+			int32_t ix = fp_mul(ang_sin(cam_yaw), stick_fz) + fp_mul(ang_cos(cam_yaw), stick_fx);
+			int32_t iz = fp_mul(ang_cos(cam_yaw), stick_fz) - fp_mul(ang_sin(cam_yaw), stick_fx);
+			int32_t len = isqrt32(((ix * ix) >> FP_SHIFT) + ((iz * iz) >> FP_SHIFT)) << 6;
+
+			if (len > 0) {
+				ix = (int32_t)(((int64_t)ix << FP_SHIFT) / len);
+				iz = (int32_t)(((int64_t)iz << FP_SHIFT) / len);
+			}
+			p->vel.vx += fp_mul(ix, AIR_ACCEL);
+			p->vel.vz += fp_mul(iz, AIR_ACCEL);
+			p->yaw = turn_toward(p->yaw, yaw_from_dir(ix, iz), TURN_RATE);
+		} else {
+			p->vel.vx += (p->vel.vx > 0) ? AIR_BRAKE / 6 : -AIR_BRAKE / 6;
+			p->vel.vz += (p->vel.vz > 0) ? AIR_BRAKE / 6 : -AIR_BRAKE / 6;
+		}
+
+		/* Holding jump keeps the rise going, like the original's jump hold. */
+		if (p->jump_held > 0) {
+			if (buttons & PAD_CROSS) {
+				p->vel.vy += JUMP_HOLD_ADD;
+				p->jump_held--;
+			} else {
+				p->jump_held = 0;
+			}
+		}
+
+		p->vel.vy -= GRAVITY;
+
+		/* Terminal downward speed, so a long fall stays on screen. */
+		if (p->vel.vy < -FALL_LIMIT)
+			p->vel.vy = -FALL_LIMIT;
+	}
+
+	/* --- spindash --- */
+	if (p->state == PLAYER_SPINDASH) {
+		if (buttons & PAD_CROSS) {
+			if (p->spindash < SPINDASH_MAX)
+				p->spindash++;
+		} else {
+			int32_t launch = (18 + p->spindash * 3) * FP_ONE;
+
+			frame_compose(&fr, launch, 0, 0, &p->vel);
+			p->state = PLAYER_ROLL;
+			p->spindash = 0;
+		}
+	}
+
+	/* --- integrate --- */
+	p->pos.vx += p->vel.vx >> FP_SHIFT;
+	p->pos.vy += p->vel.vy >> FP_SHIFT;
+	p->pos.vz += p->vel.vz >> FP_SHIFT;
+
+	/* --- walls --- */
 	{
-		int32_t ground = world_height(p->pos.vx, p->pos.vz);
+		int32_t wx = p->pos.vx, wz = p->pos.vz;
+		int     contacts = collide_wall(&wx, &wz, p->pos.vy, WALL_RADIUS, BODY_HEIGHT);
 
-		if (p->pos.vy <= ground) {
-			p->pos.vy = ground;
+		if (contacts) {
+			/* Cancel the velocity into the wall rather than letting it
+			 * accumulate frame after frame. */
+			int32_t dx = wx - p->pos.vx;
+			int32_t dz = wz - p->pos.vz;
+
+			p->pos.vx = wx;
+			p->pos.vz = wz;
+			if ((dx > 0) != (p->vel.vx > 0) && dx != 0)
+				p->vel.vx = 0;
+			if ((dz > 0) != (p->vel.vz > 0) && dz != 0)
+				p->vel.vz = 0;
+		}
+		p->impacts = contacts;
+	}
+
+	/* --- ground / air resolution --- */
+	if (p->grounded) {
+		if (collide_ground(p->pos.vx, p->pos.vz, p->pos.vy + SNAP / 2, SNAP, &hit)) {
+			p->pos.vy = hit.y;
+			p->normal = hit.normal;
+			p->level = hit.level;
 			if (p->vel.vy < 0)
 				p->vel.vy = 0;
-			p->grounded = 1;
 		} else {
 			p->grounded = 0;
+			p->state = PLAYER_AIR;
+			p->air_frames = 0;
 		}
 	}
 
-	/* Run cycle phase advances with horizontal speed. */
+	/* --- animation --- */
 	if (p->grounded) {
-		int32_t speed = isqrt32(p->vel.vx * p->vel.vx + p->vel.vz * p->vel.vz);
+		int32_t speed = speed_of(&p->vel);
 
-		p->anim = (p->anim + 1 + (speed >> 4)) & 255;
+		p->anim = (p->anim + 1 + (speed >> (FP_SHIFT + 4))) & ANG_MASK;
+		if (p->state == PLAYER_STAND && speed > TROT_SPEED)
+			p->state = PLAYER_GROUND;
+		if (p->state == PLAYER_GROUND && speed < (FP_ONE * 2) && !stick)
+			p->state = PLAYER_STAND;
 	}
+
+	(void)ground_y;
 }
 
 int player_draw(const Player *p, const MATRIX *view) {
 	MATRIX object, mv;
 	VECTOR origin;
-	int32_t bob = 0;
+	int32_t speed = speed_of(&p->vel);
 
-	/* A small bob so the placeholder reads as alive while it runs. */
-	if (p->grounded)
-		bob = fp_mul(ang_sin(p->anim * 2), 6);
+	build_model(p->anim, speed, !p->grounded);
 
 	origin.vx = p->pos.vx;
-	origin.vy = p->pos.vy + bob;
+	origin.vy = p->pos.vy;
 	origin.vz = p->pos.vz;
 
 	mtx_object_y(&object, p->yaw, &origin);

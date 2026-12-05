@@ -1,21 +1,50 @@
 /*
  * PSKatana - player
+ *
+ * The controller is a port of the structure Sonic Adventure itself uses
+ * (`player_accel_ground` and `player_apply_accel` in the decompilation): speed
+ * lives in the ground's own frame -- forward along the surface, up along its
+ * normal, lateral across it -- so slopes, and later loops and half-pipes, come
+ * out of the maths instead of being special-cased.
+ *
+ * See src/player/player.c in reshaped/sonic-adventure for the original.
  */
 
 #pragma once
 
 #include <stdint.h>
 #include <psxgte.h>
+#include "../core/fixed.h"
+
+/* Player states. These follow the decomposition's submodes closely enough to
+ * be transliterated when the rest of the character logic is brought over. */
+enum PlayerState {
+	PLAYER_GROUND = 0,
+	PLAYER_AIR,
+	PLAYER_ROLL,
+	PLAYER_SPINDASH,
+	PLAYER_STAND
+};
+
+#define PLAYER_STATE_COUNT 5
 
 typedef struct {
-	VECTOR  pos;      /* world position, 20.12 fixed */
-	VECTOR  vel;      /* units per frame */
-	int32_t yaw;      /* facing, 0..255 */
+	VECTOR  pos;          /* world position, whole units */
+	VECTOR  vel;          /* world velocity, Q12 units per frame */
+	int32_t yaw;          /* facing, 0..255 */
 	int32_t grounded;
-	int32_t anim;     /* run cycle phase */
-	int32_t jump_hold;
+	SVECTOR normal;       /* ground normal, Q12 */
+	int32_t level;        /* normal.y, 0..4096 */
+	uint8_t state;
+	int32_t anim;
+	int32_t jump_held;
+	int32_t spindash;
+	int32_t air_frames;
+	int32_t impacts;      /* wall contacts this frame, for the HUD */
 } Player;
 
 void player_init(Player *p, int32_t x, int32_t z);
 void player_update(Player *p, uint16_t buttons, int32_t cam_yaw);
 int  player_draw(const Player *p, const MATRIX *view);
+
+const char *player_state_name(const Player *p);

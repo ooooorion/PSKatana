@@ -1,8 +1,9 @@
 # PSKatana build script
 # (C) 2026 PSKatana contributors - MIT licensed
 #
-# Configures and builds the game plus a bootable CD image with PSn00bSDK.
-# The SDK and toolchain are expected in tools/psn00bsdk (see README).
+# Configures and builds the game, the converted stage assets, and a bootable CD
+# image with PSn00bSDK. The SDK and toolchain are expected in tools/psn00bsdk
+# (see README).
 
 cmake_minimum_required(VERSION 3.21)
 
@@ -19,7 +20,7 @@ endif()
 project(
 	PSKatana
 	LANGUAGES    C CXX ASM
-	VERSION      0.1.0
+	VERSION      1.0.0
 	DESCRIPTION  "Sonic Adventure ported to the PlayStation"
 	HOMEPAGE_URL "https://github.com/ooooorion/PSKatana"
 )
@@ -48,10 +49,44 @@ target_compile_options(pskatana PRIVATE
 	-fno-strict-aliasing
 )
 
-# A bootable disc: SYSTEM.CNF points the BIOS at the executable.
+# --- converted assets -------------------------------------------------------
+#
+# The stage is not authored in C. tools/pkat turns source geometry and art into
+# .gmd/.col/.tim and packs them into one archive the game reads from the disc
+# in a single CD read. --verify re-parses everything it wrote, which is the
+# only check these converters get.
+
+find_program(PSKatana_PYTHON NAMES python python3 python.exe)
+if(NOT PSKatana_PYTHON)
+	message(FATAL_ERROR "Python 3 is required to build the stage assets")
+endif()
+
+set(PSKatana_ASSET_DIR "${CMAKE_BINARY_DIR}/data")
+set(PSKatana_ARCHIVE   "${PSKatana_ASSET_DIR}/pskatana.pka")
+
+file(GLOB PSKatana_PIPELINE
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/pkat/*.py"
+)
+
+add_custom_command(
+	OUTPUT  "${PSKatana_ARCHIVE}"
+	COMMAND "${CMAKE_COMMAND}" -E make_directory "${PSKatana_ASSET_DIR}"
+	COMMAND "${PSKatana_PYTHON}" -m pkat.build --out "${PSKatana_ASSET_DIR}" --verify
+	WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tools"
+	DEPENDS ${PSKatana_PIPELINE}
+	COMMENT "Converting stage assets"
+	VERBATIM
+)
+
+add_custom_target(pskatana_assets ALL DEPENDS "${PSKatana_ARCHIVE}")
+
+# --- disc -------------------------------------------------------------------
+
+# A bootable disc: SYSTEM.CNF points the BIOS at the executable, and the asset
+# archive rides along.
 psn00bsdk_add_cd_image(
 	pskatana_iso
 	pskatana
 	"${CMAKE_CURRENT_SOURCE_DIR}/iso.xml"
-	DEPENDS pskatana "${CMAKE_CURRENT_SOURCE_DIR}/system.cnf"
+	DEPENDS pskatana pskatana_assets "${CMAKE_CURRENT_SOURCE_DIR}/system.cnf"
 )

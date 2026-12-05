@@ -11,56 +11,10 @@
 #include "render.h"
 
 RenderContext g_rc;
-uint16_t      g_tex_tpage;
-uint16_t      g_tex_clut;
 
-/* A 64x64 4-bit page is 2048 bytes; the CLUT is 16 BGR555 entries. */
-static uint32_t g_tex_data[512];
-static uint32_t g_tex_clut_data[8];
-
-/* ------------------------------------------------------------------------- */
-
-static void upload_ground_texture(void) {
-	uint8_t *texel = (uint8_t *)g_tex_data;
-	uint16_t *clut = (uint16_t *)g_tex_clut_data;
-	int x, y, i;
-
-	/* Palette: a grey ramp. Keeping the texture achromatic means the terrain's
-	 * per-vertex colour (sand vs grass) modulates it instead of fighting it. */
-	for (i = 0; i < 16; i++) {
-		int v = 60 + i * 8;
-
-		if (v > 255)
-			v = 255;
-		clut[i] = (uint16_t)((v >> 3) | ((v >> 3) << 5) | ((v >> 3) << 10));
-		if (i == 0)
-			clut[i] = 0; /* index 0 transparent by convention; unused here */
-
-		if (i > 0)
-			clut[i] = (uint16_t)((v >> 3) | ((v >> 3) << 5) | ((v >> 3) << 10));
-	}
-
-	/* Two texels per byte, low nibble is the left texel. */
-	for (y = 0; y < 64; y++) {
-		for (x = 0; x < 64; x += 2) {
-			int a = 8 + (((x * 3 + y * 5 + ((x ^ y) >> 2)) & 7) - 4);
-			int b = 8 + ((((x + 1) * 3 + y * 5 + (((x + 1) ^ y) >> 2)) & 7) - 4);
-
-			if (a < 1) a = 1;
-			if (b < 1) b = 1;
-			texel[(y * 64 + x) >> 1] = (uint8_t)((a & 0x0f) | ((b & 0x0f) << 4));
-		}
-	}
-
-	LoadImage(&(RECT){ TEX_VRAM_X, TEX_VRAM_Y, 64, 64 }, g_tex_data);
-	LoadImage(&(RECT){ CLUT_VRAM_X, CLUT_VRAM_Y, 16, 1 }, g_tex_clut_data);
-
-	/* Mode 0 == 4 bits per texel. */
-	g_tex_tpage = getTPage(0, 1, TEX_VRAM_X, TEX_VRAM_Y);
-	g_tex_clut  = getClut(CLUT_VRAM_X, CLUT_VRAM_Y);
-}
-
-/* ------------------------------------------------------------------------- */
+/* Set when a TIM is uploaded; the stage renderer reads these. */
+uint16_t g_tex_tpage;
+uint16_t g_tex_clut;
 
 void render_init(int r, int g, int b) {
 	RenderBuffer *b0 = &g_rc.buffers[0];
@@ -96,10 +50,6 @@ void render_init(int r, int g, int b) {
 	/* Screen distance: 320 gives roughly a 53 degree horizontal field of view,
 	 * close to the Dreamcast build's default camera. */
 	gte_SetGeomScreen(320);
-	/* No GTE lighting pass: stage colour is baked at conversion time and
-	 * modulated by the texture, which is what the shape of the port needs. */
-
-	upload_ground_texture();
 
 	SetDispMask(1);
 }
