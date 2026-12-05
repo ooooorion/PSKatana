@@ -33,10 +33,13 @@ int cd_load(const char *name, void *buf, int max) {
 	size = (int)file.size;
 	if (size <= 0)
 		return -1;
-	if (size > max)
-		return -2;
 
+	/* The drive reads whole sectors, so the buffer must hold the rounded-up
+	 * size, not the file size: a file one byte over a sector boundary would
+	 * otherwise overrun it by up to 2 047 bytes. */
 	sectors = (size + 2047) / 2048;
+	if (sectors * 2048 > max)
+		return -2;
 
 	for (tries = 0; tries < CD_TRIES; tries++) {
 		/* CdSearchFile only reports where the file is; the drive must be

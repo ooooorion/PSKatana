@@ -250,7 +250,7 @@ What is still missing from the controller, in the order it matters:
 
 ## What the converter produces today
 
-Textures: 22 pages of 64x64 4-bit. Geometry: 20-byte triangles (positions,
+Textures: 41 pages of 64x64 4-bit. Geometry: 20-byte triangles (positions,
 colour, six UV bytes, a page index and padding) so each face names its page.
 
 `tools/pkat/build.py --module ... --pvm ...` walks act 1's land table (152
@@ -263,10 +263,15 @@ triangle budget is met. Measured, act 1:
 |---|---|
 | chunks in the act | 152 |
 | triangles in the act | 15 771 |
-| triangles shipped | 2 396 (26 chunks) |
-| archive | 104 232 bytes of `ARCHIVE_LIMIT` 196 608 |
-| collision | 2 278 triangles, 5x4 grid of 512-unit cells |
+| triangles shipped | 2 994 (26 chunks) |
+| archive | 256 720 bytes of `ARCHIVE_LIMIT` 327 680 |
+| collision | 2 322 triangles, 5x4 grid of 512-unit cells |
 | sliver triangles | 118 drawn, not collided (zero XZ footprint) |
+
+`src/game/asset.c` sizes its resident buffer with the same 320 KiB limit, in
+`sectors * 2048` because the drive reads whole sectors. A buffer smaller than
+the archive makes `cd_load` return `-2`, which the game reports on screen as
+`BOOT ERROR -2` with the placeholder player: the two limits must agree.
 
 The three land tables in `STG01.PRS` are 152 (act 1, clip 2 000), 445 (clip
 1 800) and 190 (clip 600); `--table 0x...` picks one, and the default is the
