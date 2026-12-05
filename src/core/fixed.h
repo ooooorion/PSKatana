@@ -87,7 +87,12 @@ static inline void mtx_identity(MATRIX *m) {
 
 /* World -> view. The camera sits at `pos` and looks along +z in view space
  * (which is what the GTE's perspective divide expects), rotated by yaw and
- * pitch. Positive pitch looks down. */
+ * pitch. Positive pitch looks down.
+ *
+ * The world is Y-up with +z forward, but PS1 view space is Y-down: the GTE
+ * adds OFY to (vy/vz)*H, so a positive view Y lands *below* the screen centre.
+ * Row 1 therefore carries the negated world up vector (still unit length and
+ * orthogonal to rows 0 and 2), which is what puts hills above the horizon. */
 static inline void mtx_view(MATRIX *m, const VECTOR *pos, int32_t yaw, int32_t pitch) {
 	int32_t cy = ang_cos(yaw), sy = ang_sin(yaw);
 	int32_t cp = ang_cos(pitch), sp = ang_sin(pitch);
@@ -98,9 +103,9 @@ static inline void mtx_view(MATRIX *m, const VECTOR *pos, int32_t yaw, int32_t p
 	m->m[0][1] = 0;
 	m->m[0][2] = (int16_t)-sy;
 
-	m->m[1][0] = (int16_t)fp_mul(sy, sp);
-	m->m[1][1] = (int16_t)cp;
-	m->m[1][2] = (int16_t)fp_mul(cy, sp);
+	m->m[1][0] = (int16_t)-fp_mul(sy, sp);
+	m->m[1][1] = (int16_t)-cp;
+	m->m[1][2] = (int16_t)-fp_mul(cy, sp);
 
 	m->m[2][0] = (int16_t)fp_mul(sy, cp);
 	m->m[2][1] = (int16_t)-sp;
