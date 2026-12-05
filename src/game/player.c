@@ -32,30 +32,38 @@
 #include "../ps1/render.h"
 #include "../core/fixed.h"
 
-/* Speeds are Q12: FP_ONE is one world unit per frame, i.e. 60 units/s. */
-#define TOP_SPEED     (34 * FP_ONE)
-#define RUNNING_SPEED (26 * FP_ONE)
-#define TROT_SPEED    (14 * FP_ONE)
+/* Speeds are Q12: FP_ONE is one world unit per frame, i.e. 60 units/s. The
+ * lengths are the step's own -- tuned against a 210 unit body in the generated
+ * test level -- and SCALED() puts them into the act's units (see player.h). */
+#define TOP_SPEED     SCALED(34 * FP_ONE)
+#define RUNNING_SPEED SCALED(26 * FP_ONE)
+#define TROT_SPEED    SCALED(14 * FP_ONE)
 
-#define GROUND_ACCEL  4800
-#define AIR_ACCEL     3200
-#define GROUND_DRAG   (-2600)
-#define AIR_BRAKE     (-1800)
+#define GROUND_ACCEL  SCALED(4800)
+#define AIR_ACCEL     SCALED(3200)
+#define GROUND_DRAG   SCALED(-2600)
+#define AIR_BRAKE     SCALED(-1800)
 #define RESIST_SHIFT  3      /* fraction of the excess over TOP_SPEED shed */
 
-#define GRAVITY       8192   /* 2 units per frame squared */
-#define JUMP_SPEED    (30 * FP_ONE)
+#define GRAVITY       SCALED(8192)   /* 2 units per frame squared */
+#define JUMP_SPEED    SCALED(30 * FP_ONE)
 #define JUMP_HOLD_MAX 12
-#define JUMP_HOLD_ADD 900
+#define JUMP_HOLD_ADD SCALED(900)
 
-#define SNAP          64     /* how far the ground pulls the player down */
-#define WALL_RADIUS   34
-#define BODY_HEIGHT   210
+#define SNAP          SCALED(64)   /* how far the ground pulls the player down */
+#define WALL_RADIUS   SCALED(34)
+#define BODY_HEIGHT   SCALED(210)
 #define TURN_RATE     14     /* 256ths of a turn per frame */
 
-#define ROLL_UNCURL   (8 * FP_ONE)
+#define ROLL_UNCURL   SCALED(8 * FP_ONE)
 #define SPINDASH_MAX  8
-#define FALL_LIMIT    (24 * FP_ONE)
+#define FALL_LIMIT    SCALED(24 * FP_ONE)
+
+/* The character's own space: the mesh is converted 210 units tall, sixteen
+ * times the world's body height, and drawn at 1/WORLD_SCALE through the object
+ * matrix. Keeping the mesh in the fine space is what gives a 1 m character
+ * sub-unit detail: its integer vertices would quantise to 7 cm in world units. */
+#define CHARACTER_HEIGHT (210)
 
 /* Nine boxes again, but rebuilt each frame so the limbs can swing. */
 #define MODEL_BOXES 9
@@ -490,7 +498,7 @@ void player_update(Player *p, uint16_t buttons, int32_t cam_yaw) {
 			if (p->spindash < SPINDASH_MAX)
 				p->spindash++;
 		} else {
-			int32_t launch = (18 + p->spindash * 3) * FP_ONE;
+			int32_t launch = SCALED((18 + p->spindash * 3) * FP_ONE);
 
 			frame_compose(&fr, launch, 0, 0, &p->vel);
 			p->state = PLAYER_ROLL;
@@ -574,6 +582,18 @@ int player_draw(const Player *p, const MATRIX *view) {
 	}
 
 	mtx_object_y(&object, p->yaw, &origin);
+
+	/* Draw the 210-unit mesh at the world's scale. MATRIX is 12-bit fixed, so
+	 * dividing the rotation by WORLD_SCALE is a scale of 1/WORLD_SCALE with no
+	 * rounding that matters (0.4% at worst). */
+	{
+		int i, j;
+
+		for (i = 0; i < 3; i++)
+			for (j = 0; j < 3; j++)
+				object.m[i][j] = (short)(object.m[i][j] / WORLD_SCALE);
+	}
+
 	mtx_mul(&mv, view, &object);
 
 	return mesh_draw(m, &mv);

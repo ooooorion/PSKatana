@@ -44,9 +44,11 @@ static uint16_t g_page_tpage[MAX_PAGES];
 static uint16_t g_page_clut[MAX_PAGES];
 static int      g_page_count;
 
-/* Draw distance. 5000 units keeps the triangle count inside one frame's
- * packet arena at the stage's 500 unit cell size. */
-#define FAR_PLANE 5000
+/* Draw distance, in the act's own units. This is the clip distance the land
+ * table gives (2 000), which is what the Dreamcast build drew at and about
+ * 150 m at the act's 7.4 cm unit; 5 000 units pulled in the whole 8 100 unit
+ * strip at once and cost the frame for scenery that had already fogged out. */
+#define FAR_PLANE 2000
 
 /* Room the HUD's four lines need after the land. The mesh is stored
  * nearest-chunk-first, so the arena filling up drops the furthest chunks
@@ -219,8 +221,12 @@ int level_draw(const MATRIX *view, int32_t px, int32_t pz) {
 		gte_stsxy2(&poly->x2);
 
 		/* Fog: blend toward the background with the square of distance so
-		 * the near field keeps its colour. */
-		t255 = (int32_t)(((int64_t)dist2 << 8) / FAR_SQ);
+		 * the near field keeps its colour. This is a 32-bit divide by a
+		 * constant; writing it as `((int64_t)dist2 << 8) / FAR_SQ` made the
+		 * compiler emit a call to libgcc's __divdi3 for every drawn triangle,
+		 * which alone held the frame to 12 fps. 256/FAR_SQ, rounded down, is
+		 * the same curve to within one 256th of its range. */
+		t255 = dist2 / (FAR_SQ / 256);
 		shade = 256 - (t255 > 200 ? 200 : t255);
 
 		setRGB0(poly,

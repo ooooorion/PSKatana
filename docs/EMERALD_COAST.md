@@ -133,7 +133,7 @@ whose `map_Kd` is missing share one 64x64 palette page of solid patches, so a
 flat-coloured part costs colour space inside a page the character already needs
 instead of a page of its own. The character's pages go into the stage's `.ptx`
 and `tools/pkat/atlas.py` remaps both with one table, so the frame is still one
-texture upload: **41 pages, 86 108 bytes**.
+texture upload: **37 pages, 77 708 bytes**.
 
 The model is already assembled in world space -- every node matrix in it is
 identity except the root, which is a Z-up to Y-up swap that disagrees with the
@@ -232,13 +232,22 @@ retuned values:
 | `HARD_LANDING_SPEED` | -5.0 | -- |
 | top run speed | `PLAYER_TOP_SPEED` in `src/player/player.h` | `TOP_SPEED` 34 |
 
-The unit conversion is a single scale factor: SA1's units per frame -> PSKatana
-world units per frame (Q12). It has to be *derived* by matching Sonic's height
-in the converted model (PSKatana's `BODY_HEIGHT` is 210 units for a 1.7 m
-character) and then checked against a distance the two builds share -- the
-first ramp of Emerald Coast -- so that the run takes the same time in both.
-Guessing the factor is how a port ends up feeling wrong while every constant
-looks right.
+The unit question is settled, and it is the disc's own scale: the land, the set
+pieces, the collision and the camera are all used at their Dreamcast
+coordinates, which are about **7.4 cm to a unit**. The disc's own objects
+answer it without a guess -- `O ASIATO` (the footprint decal) is 3.8 units long
+for a 28 cm print, `O KASA` (the beach parasol) is 38 units across for a 2.8 m
+umbrella, `O KOMOMO` (a palm) 181 units of trunk for 13 m. Sonic is therefore
+**13 units** tall, Emerald Coast's beach strip is 8 100 units -- some 600 m --
+long, and the land table's own 2 000-unit clip distance is 150 m of draw.
+
+The step in `player.c` was written and tuned against a 210-unit body in the
+generated test level, sixteen times too big. Scaling the world up instead is
+not open to us: 8 100 units times sixteen does not fit the `.gmd`'s 16-bit
+vertices. So every length the step and the camera use goes through
+`SCALED()`/`WORLD_SCALE`, and the character mesh -- still converted 210 units
+tall, which keeps its integer vertices fine-grained -- is drawn at 1/16 through
+its object matrix. Angles, frame counts and fractions do not scale.
 
 What is still missing from the controller, in the order it matters:
 
@@ -258,7 +267,7 @@ What is still missing from the controller, in the order it matters:
 
 ## What the converter produces today
 
-Textures: 41 pages of 64x64 4-bit. Geometry: 20-byte triangles (positions,
+Textures: 37 pages of 64x64 4-bit. Geometry: 20-byte triangles (positions,
 colour, six UV bytes, a page index and padding) so each face names its page.
 
 `tools/pkat/build.py --module ... --pvm ...` walks act 1's land table (152
@@ -271,9 +280,9 @@ triangle budget is met. Measured, act 1:
 |---|---|
 | chunks in the act | 152 |
 | triangles in the act | 15 771 |
-| triangles shipped | 2 994 (26 chunks) |
-| archive | 279 812 bytes of `ARCHIVE_LIMIT` 327 680 |
-| collision | 2 322 triangles, 5x4 grid of 512-unit cells |
+| triangles shipped | 2 974 (26 chunks, from the act's start) |
+| archive | 271 320 bytes of `ARCHIVE_LIMIT` 327 680 |
+| collision | 2 231 triangles, 26x9 grid of 128-unit cells |
 | sliver triangles | 118 drawn, not collided (zero XZ footprint) |
 
 `src/game/asset.c` sizes its resident buffer with the same 320 KiB limit, in
@@ -284,6 +293,15 @@ the archive makes `cd_load` return `-2`, which the game reports on screen as
 The three land tables in `STG01.PRS` are 152 (act 1, clip 2 000), 445 (clip
 1 800) and 190 (clip 600); `--table 0x...` picks one, and the default is the
 one drawn furthest, which is act 1's.
+
+The act's start is not the land table's first entry -- that is a chunk's
+bounding centre -- but the first zone of its camera file, `CAM0100S.BIN`: a
+64-byte header whose first word is the zone count, then 64-byte zones of a u16
+id, a u16 of flags, a float angle and the zone's position. Zone 0 lands at
+(6 421, -13, -2 016) once its z is mirrored into the land's frame, `--camera`
+ranks the shipped slice from that point, and the origin shift at the end of the
+build moves it to the world origin -- which is the `(0, 0)` `player_init()` is
+handed.
 
 `--verify` re-parses the archive and cross-checks collision against the drawn
 surface: every drawn triangle must have a collision twin with the same
@@ -306,7 +324,7 @@ brute-force search over all ground triangles does. It agrees to 0.00 units.
 `docs/HARDWARE.md` puts the ceiling at 1500--3000 textured, sorted triangles at
 30 fps, so this fits with the top end unused. The packet arena is 112 KB per
 buffer -- 2 200 `POLY_GT3` -- and three rules keep the frame inside it, because
-what is drawn here is not what was planned: the act ships 2 994 land triangles
+what is drawn here is not what was planned: the act ships 2 974 land triangles
 and most of them are within the 5 000-unit far plane.
 
 1. Sonic is submitted first (`player_draw`), so his 1 298 triangles (960 in a
@@ -319,6 +337,14 @@ and most of them are within the 5 000-unit far plane.
    unconditionally, so a full arena put glyph packets past the end of the
    buffer and over the other buffer's `DISPENV`, and `PutDispEnv` then told the
    GPU to scan out a garbage framebuffer: a black screen on a running game.
+
+Measured on this machine, in DuckStation (SCPH-1001 BIOS, 1x, hardware
+renderer), the frame counter settles at **19.9 fps** with the emulator itself at
+full speed. Two changes took it there from 12: the draw distance came down from
+5 000 units to the disc's own 2 000-unit clip, and the collision grid went from
+512-unit cells (38 m) to 128 (9 m), which is the scale a 1 m character should
+be sweeping. It is not 30 yet; the land loop still visits every triangle in the
+archive and the collision queries still divide 64 bits per candidate.
 
 On the VRAM side the atlas stops its page rows at x 944 rather than x 1008.
 `FntLoad` puts the debug font's page at (960, 0) and it is 256 lines tall, so
@@ -356,8 +382,9 @@ only acceptance test available on this machine.
    animation: he stands and runs as one rigid mesh, with no limb movement.
 5. **Animations.** Parse `S_MOT.PRS` into the keyframe format above, bring over
    the action table's play speeds, replace `build_model()`'s boxes. (~3 days)
-6. **Physics.** Derive the unit scale, port `PLAYER_TOP_SPEED` and the named
-   constants, add loops. (~2 days)
+6. **Physics.** The unit scale is derived and applied (see above), so what is
+   left here is `PLAYER_TOP_SPEED` and the named constants, and loops and
+   ceilings. (~2 days)
 
 Steps 1, 2 and 4 are independent of the relocator; step 3 is what everything
 else is tested against, so it is worth doing before 5.

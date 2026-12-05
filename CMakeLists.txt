@@ -100,6 +100,17 @@ if(PSKatana_STAGE AND EXISTS "${PSKatana_STAGE_MODULE}" AND PSKatana_STAGE_PVMS)
 		message(STATUS "Set pieces: none (no OBJ_BEACH.PRS or SET0*S.BIN in .tmp/)")
 	endif()
 
+	# Where the act starts. The land table's first entry is a chunk centre; the
+	# camera file's first zone is the act's own start point, and the converter
+	# ranks the shipped slice and the player's spawn from it.
+	set(PSKatana_STAGE_CAMERA "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/CAM0100S.BIN")
+	if(EXISTS "${PSKatana_STAGE_CAMERA}")
+		list(APPEND PSKatana_STAGE_ARGS --camera "${PSKatana_STAGE_CAMERA}")
+		message(STATUS "Act start: ${PSKatana_STAGE_CAMERA}")
+	else()
+		message(STATUS "Act start: the land table's first chunk")
+	endif()
+
 	# The player's mesh. The Sonic The Fighters model in models/championshipsonic
 	# gives the standing character (1 298 triangles) and its own spin ball (960),
 	# which a roll draws; tools/pkat/character.py keeps the alternative face and

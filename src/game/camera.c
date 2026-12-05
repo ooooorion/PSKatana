@@ -16,17 +16,19 @@
 #include "collide.h"
 #include "../core/fixed.h"
 
-#define CAM_DISTANCE 1000
+/* Lengths are the camera's own, in the 210 unit world the step was tuned in;
+ * SCALED() puts them into the act's units (see player.h). */
+#define CAM_DISTANCE SCALED(1000)
 #define CAM_PITCH    14
 #define CAM_LAG      3      /* of 8: how fast the yaw follows the player */
-#define CAM_TARGET_Y 140
-#define CAM_MIN_Y    90     /* clearance to keep above the ground */
+#define CAM_TARGET_Y SCALED(140)
+#define CAM_MIN_Y    SCALED(90)   /* clearance to keep above the ground */
 
 void camera_init(Camera *c) {
 	c->yaw = 0;
 	c->pitch = CAM_PITCH;
 	c->pos.vx = 0;
-	c->pos.vy = 300;
+	c->pos.vy = SCALED(300);
 	c->pos.vz = -CAM_DISTANCE;
 }
 

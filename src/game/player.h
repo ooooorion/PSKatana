@@ -16,6 +16,15 @@
 #include <psxgte.h>
 #include "../core/fixed.h"
 
+/* The world is in the act's own units, which are about 7.4 cm: the disc's own
+ * objects pin it down (O ASIATO is a 3.8 unit footprint, O KASA a 38 unit
+ * parasol), so Sonic is 13 units tall and the act's beach strip is 8 100 units
+ * -- some 600 m -- long. The player step and the camera were tuned in a 210
+ * unit world, the size of the empty test level, so every length they use is
+ * divided by WORLD_SCALE. Angles, frame counts and fractions do not scale. */
+#define WORLD_SCALE 16
+#define SCALED(v)   ((v) / WORLD_SCALE)
+
 /* Player states. These follow the decomposition's submodes closely enough to
  * be transliterated when the rest of the character logic is brought over. */
 enum PlayerState {

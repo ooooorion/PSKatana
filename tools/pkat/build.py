@@ -15,6 +15,7 @@ the only check the converters get: there is no emulator on the build machine.
 
 import argparse
 import os
+import struct
 import sys
 
 from . import (atlas, character as character_module, collision, dctex, land,
@@ -41,10 +42,31 @@ ARCHIVE = "pskatana.pka"
 ARCHIVE_LIMIT = 320 * 1024
 
 
+def camera_start(path):
+    """The act's start position, out of the first zone of its camera file.
+
+    CAM0100S.BIN is a 64 byte header whose first word is the zone count, then
+    64 byte zones (its 6 272 bytes are 64 + 97 * 64): a u16 id, a u16 of flags,
+    a float angle, the zone's NJS_VECTOR position and ten more floats of aim and
+    size. The camera data is mirrored in z against the land's own objects -- the
+    act's chunks sit at z -2 897..-627 and this zone at +1 149 -- so z is
+    negated to put both in one frame.
+    """
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if len(data) < 128:
+        raise ValueError(f"{path} is too short to be a camera file")
+    count = struct.unpack_from("<I", data, 0)[0]
+    if count < 1 or 64 + count * 64 > len(data):
+        raise ValueError(f"{path} claims {count} camera zones")
+    x, y, z, _size = struct.unpack_from("<4f", data, 64 + 8)
+    return (x, y, -z)
+
+
 def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
                 table_address=None, budget=None, far=None, set_paths=(),
                 props_pvm=None, prop_budget=600, prop_far=1200.0,
-                props_verbose=False, character_path=None):
+                props_verbose=False, character_path=None, camera_path=None):
     """Convert Emerald Coast's module into (land, pages, spawn, tables)."""
     with open(module_path, "rb") as handle:
         data = handle.read()
@@ -71,9 +93,14 @@ def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
         f"{c.count} entries at {c.address:#010x} (clip {c.clip:.0f})"
         for c in module.land_tables())
 
-    # A chunk's centre is where the act starts; moving it to the origin is a
-    # build-time origin shift, so the player's existing spawn lands on sand.
-    spawn = module.entry(table.entries).center
+    # Where the act begins. The land table's first entry is a chunk's bounding
+    # centre, which is not the same thing: act 1 starts at the camera file's
+    # first zone, so the land slice is ranked from there and the origin shift
+    # puts that point at the world origin, where the player spawns. Without a
+    # camera file the first chunk is the fallback.
+    spawn = camera_start(camera_path) if camera_path else None
+    if spawn is None:
+        spawn = module.entry(table.entries).center
     converted = land.convert(module, table=table, pages=pages, budget=budget,
                              near=spawn, far=far)
 
@@ -160,7 +187,7 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
                  pvm_paths=(), pvm_prs=False, table_address=None,
                  budget=None, far=None, page_limit=64, set_paths=(),
                  props_pvm=None, prop_budget=600, prop_far=1200.0,
-                 props_verbose=False, character_path=None):
+                 props_verbose=False, character_path=None, camera_path=None):
     report = None
     tex = None
     texture_entry = GROUND_TIM
@@ -170,9 +197,12 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
          character) = land_assets(
             module_path, module_prs, pvm_paths, pvm_prs, table_address,
             budget, far, set_paths, props_pvm, prop_budget, prop_far,
-            props_verbose, character_path)
+            props_verbose, character_path, camera_path)
         stage = converted.mesh
-        world = collision.ColWorld(converted.collision, cell=512)
+        # 128 units is about 9 m in the act's own units, which is the scale the
+        # queries are asked at now: a 1 m character does not want to sweep a
+        # 38 m cell's worth of triangles every frame.
+        world = collision.ColWorld(converted.collision, cell=128)
         texture_entry = LAND_PTX
         tim_bytes, page_lines = atlas.build(
             pages, converted, limit=page_limit,
@@ -180,8 +210,12 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
         report = (converted.report() + props_report
                   + "\n  " + "\n  ".join(page_lines)
                   + f"\n  land tables in the module: {candidates}"
+                  + "\n  " + (f"act start from {os.path.basename(camera_path)} "
+                              f"zone 0 at ({spawn[0]:.0f}, {spawn[1]:.0f}, "
+                              f"{spawn[2]:.0f})" if camera_path else
+                              "act start: the land table's first chunk")
                   + f"\n  origin shifted by ({-spawn[0]:.0f}, {-spawn[2]:.0f}) "
-                    f"so the spawn lands on the first chunk")
+                    f"so the player spawns at the act's start")
     elif obj_path:
         stage = mesh.load_obj(obj_path, colour=(150, 150, 150), scale=1.0)
         # Collision comes from the same triangles, so a level cannot be
@@ -374,6 +408,11 @@ def main(argv=None):
     parser.add_argument("--character",
                         help="a character OBJ to convert into SONIC.GMD "
                              "(models/championshipsonic/Sonic.obj)")
+    parser.add_argument("--camera",
+                        help="the act's camera file (CAM0100S.BIN); its first "
+                             "zone is where the act starts, so that is where "
+                             "the land slice, the set pieces and the player's "
+                             "spawn go")
     parser.add_argument("--obj", help="optional OBJ to use as the stage mesh")
     parser.add_argument("--ground-texture",
                         help="PVM/PVR to take the ground page from")
@@ -390,7 +429,8 @@ def main(argv=None):
                         args.module_prs, args.pvm, args.pvm_prs,
                         table_address, args.triangles, args.far, args.pages,
                         args.set_files, args.props_pvm, args.props,
-                        args.props_far, args.props_report, args.character)
+                        args.props_far, args.props_report, args.character,
+                        args.camera)
     print(f"{info['tris']} tris, {info['verts']} verts, "
           f"{info['col_tris']} collision tris, grid {info['grid'][0]}x{info['grid'][1]}")
     print(f"wrote {info['path']} ({info['size']} bytes)")
