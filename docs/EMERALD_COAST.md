@@ -303,6 +303,17 @@ ranks the shipped slice from that point, and the origin shift at the end of the
 build moves it to the world origin -- which is the `(0, 0)` `player_init()` is
 handed.
 
+**That start is a guess, not a confirmed one.** Following the camera zones
+means believing they share the land's frame, and they do not: the act's
+`SET0100S.BIN` placements span z -150..1 916 while the module's land chunks
+span z -2 897..-627, none of the 788 placements stands on the converted ground
+(93 do with their z negated, 222 at the best of a few hundred flip-plus-offset
+candidates, and no candidate aligns them properly). So the camera's zone 0 is
+plausible but unproven, and the set pieces the build places from those
+coordinates are landing in the wrong place. Settling it needs the module's own
+placement convention -- the decompilation's `modules/stg01/land*.c` and its
+stage entry code -- not more guessing from file extents.
+
 `--verify` re-parses the archive and cross-checks collision against the drawn
 surface: every drawn triangle must have a collision twin with the same
 corners, every ground triangle must be reachable by the runtime's own cell
@@ -339,12 +350,28 @@ and most of them are within the 5 000-unit far plane.
    GPU to scan out a garbage framebuffer: a black screen on a running game.
 
 Measured on this machine, in DuckStation (SCPH-1001 BIOS, 1x, hardware
-renderer), the frame counter settles at **19.9 fps** with the emulator itself at
-full speed. Two changes took it there from 12: the draw distance came down from
-5 000 units to the disc's own 2 000-unit clip, and the collision grid went from
-512-unit cells (38 m) to 128 (9 m), which is the scale a 1 m character should
-be sweeping. It is not 30 yet; the land loop still visits every triangle in the
-archive and the collision queries still divide 64 bits per candidate.
+renderer), the frame counter sits at **19.9 fps** with the emulator itself at
+full speed: three vblanks a frame, where 30 fps is two. Two changes got it there
+from 12 -- the draw distance came down from 5 000 units to the disc's own
+2 000-unit clip, and the collision grid from 512-unit cells (38 m) to 128 (9 m).
+
+The vblank that is still missing is the land draw and nothing else: with the
+`level_draw` call removed the same build logs **29.9 fps**. It is *not*
+triangle count -- a 900-unit far plane, a 1 400-unit one and the 2 000-unit one
+all measure 19.9, drawing only five land triangles measures 28.9, and
+transforming every candidate while building no packets at all still measures
+19.9. What costs the vblank is the per-candidate GTE work (`ldv3`, `rtpt` and
+the reads that wait on them) for every triangle the distance test lets through.
+So the fix is to cull candidates *before* the coprocessor -- a per-chunk
+bounding volume, or software-pipelining the transforms -- and not a smaller
+far plane: adding three world-space multiplies per candidate to reject
+off-screen land measured *slower*, because the multiplies cost more than the
+rejected triangles saved.
+
+Nothing here streams from the disc, for what it is worth: the act is one
+271 320-byte read at boot into RAM and every frame draws from that. The look is
+bounded by the one-page atlas compromise above and by the packet arena, not by
+the drive.
 
 On the VRAM side the atlas stops its page rows at x 944 rather than x 1008.
 `FntLoad` puts the debug font's page at (960, 0) and it is 256 lines tall, so
