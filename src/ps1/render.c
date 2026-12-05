@@ -117,15 +117,18 @@ void render_frame_begin(void) {
 }
 
 void render_frame_end(void) {
-	RenderBuffer *buf = &g_rc.buffers[g_rc.active];
+	RenderBuffer *draw = &g_rc.buffers[g_rc.active];
+	RenderBuffer *disp = &g_rc.buffers[g_rc.active ^ 1];
 
-	/* Make sure the GPU is done with the buffer we are about to hand back,
-	 * then start displaying the list we just built. */
+	/* Wait for the GPU to finish the previous list, then start rendering the
+	 * one just built while the *other* framebuffer stays on screen. Drawing
+	 * into the visible buffer would tear, so the display deliberately lags one
+	 * frame behind. */
 	DrawSync(0);
 	VSync(0);
 
-	PutDispEnv(&buf->disp);
-	DrawOTag(&buf->ot[OT_LENGTH - 1]);
+	PutDispEnv(&disp->disp);
+	DrawOTagEnv(&draw->ot[OT_LENGTH - 1], &draw->draw);
 
 	g_rc.active ^= 1;
 	g_rc.next = g_rc.buffers[g_rc.active].packet;

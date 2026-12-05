@@ -20,19 +20,17 @@ int mesh_draw(const Mesh *m, const MATRIX *mv) {
 	for (i = 0; i < m->tri_count; i++) {
 		const MeshTri *t = &m->tris[i];
 		POLY_G3       *poly;
-		int            p, otz, z;
+		int            otz, z;
 
 		gte_ldv3(&m->verts[t->v[0]], &m->verts[t->v[1]], &m->verts[t->v[2]]);
 		gte_rtpt();
 
-		/* Backface rejection. */
-		gte_nclip();
-		gte_stopz(&p);
-		if (p < 0)
-			continue;
+		/* TODO(m2): backface rejection with NCLIP once the model winding has
+		 * been checked on hardware. Both faces are submitted for now and the
+		 * ordering table sorts them, which cannot hide a model behind its own
+		 * winding but costs fill rate. */
 
-		/* Depth for the ordering table. AVSZ3 clobbers MAC0, so it has to run
-		 * after the NCLIP result is read out. */
+		/* Depth for the ordering table. */
 		gte_avsz3();
 		gte_stotz(&otz);
 		z = otz >> 3;
