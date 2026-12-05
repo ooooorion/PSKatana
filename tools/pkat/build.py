@@ -17,7 +17,7 @@ import argparse
 import os
 import sys
 
-from . import collision, dctex, land, level, mesh, pack, selfcheck, tim
+from . import atlas, collision, dctex, land, level, mesh, pack, selfcheck, tim
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "dcst"))
@@ -28,6 +28,7 @@ import prs  # noqa: E402
 STAGE_MESH = "LEVEL.GMD"
 STAGE_COL = "LEVEL.COL"
 GROUND_TIM = "GROUND.TIM"
+LAND_PTX = "LAND.PTX"
 ARCHIVE = "pskatana.pka"
 
 # The runtime loads the whole archive into one buffer, so keep it honest.
@@ -36,7 +37,7 @@ ARCHIVE_LIMIT = 192 * 1024
 
 def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
                 table_address=None, budget=None, far=None):
-    """Convert Emerald Coast's module into (mesh, collision, pixels, report)."""
+    """Convert Emerald Coast's module into (land, pages, spawn, tables)."""
     with open(module_path, "rb") as handle:
         data = handle.read()
     if module_prs:
@@ -67,7 +68,6 @@ def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
     spawn = module.entry(table.entries).center
     converted = land.convert(module, table=table, pages=pages, budget=budget,
                              near=spawn, far=far)
-    pixels = land.detail_page(pages, converted)
 
     # The chunk's centre is a bounding-sphere centre, not necessarily over a
     # triangle. Spawn on the real ground nearest it instead, so the player's
@@ -86,7 +86,7 @@ def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
 
     shift = (-round(spawn[0]), 0.0, -round(spawn[2]))
     _shift(converted, shift)
-    return converted, pixels, spawn, candidates
+    return converted, pages, spawn, candidates
 
 
 def _shift(converted, offset):
@@ -103,19 +103,20 @@ def _shift(converted, offset):
 def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
                  ground_prs=False, module_path=None, module_prs=False,
                  pvm_paths=(), pvm_prs=False, table_address=None,
-                 budget=None, far=None):
+                 budget=None, far=None, page_limit=32):
     report = None
     tex = None
+    texture_entry = GROUND_TIM
     if module_path:
-        converted, pixels, spawn, candidates = land_assets(
+        converted, pages, spawn, candidates = land_assets(
             module_path, module_prs, pvm_paths, pvm_prs, table_address,
             budget, far)
         stage = converted.mesh
         world = collision.ColWorld(converted.collision, cell=512)
-        if pixels is None:
-            pixels = level.build_texture()
-        tim_bytes = tim.build_4bit_tim(pixels, tim.PAGE_SIZE, tim.PAGE_SIZE)
+        texture_entry = LAND_PTX
+        tim_bytes, page_lines = atlas.build(pages, converted, limit=page_limit)
         report = (converted.report()
+                  + "\n  " + "\n  ".join(page_lines)
                   + f"\n  land tables in the module: {candidates}"
                   + f"\n  origin shifted by ({-spawn[0]:.0f}, {-spawn[2]:.0f}) "
                     f"so the spawn lands on the first chunk")
@@ -124,7 +125,7 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
         # Collision comes from the same triangles, so a level cannot be
         # visibly solid but walkable.
         col_tris = []
-        for i0, i1, i2, colour, uv, flags in stage.tris:
+        for i0, i1, i2, colour, uv, flags, _page in stage.tris:
             tri = (stage.verts[i0], stage.verts[i1], stage.verts[i2])
             col_tris.append((tri, collision.COL_SOLID | collision.COL_GROUND))
         world = collision.ColWorld(col_tris)
@@ -145,7 +146,7 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
     entries = [
         (STAGE_MESH, mesh.write_gmd(stage)),
         (STAGE_COL, collision.write_col(world)),
-        (GROUND_TIM, tim_bytes),
+        (texture_entry, tim_bytes),
     ]
     if report:
         print(report)
@@ -191,14 +192,23 @@ def verify(path):
         f"{len(set(range(len(world['tris']))) - reachable)} triangles are not in any cell"
     )
 
-    summary = tim.read_tim_summary(entries[GROUND_TIM])
-    blocks = summary["blocks"]
-    print(f"  {GROUND_TIM:10s} mode {summary['mode']} bpp, "
-          f"image {blocks['image']['w']}x{blocks['image']['h']} at "
-          f"({blocks['image']['x']},{blocks['image']['y']}), "
-          f"clut {blocks['clut']['w']}x{blocks['clut']['h']} at "
-          f"({blocks['clut']['x']},{blocks['clut']['y']})")
-    assert summary["mode"] == 0, "expected a 4-bit TIM"
+    if LAND_PTX in entries:
+        pages = atlas.read_ptx(entries[LAND_PTX])
+        print(f"  {LAND_PTX:10s} {len(pages)} pages of {pages[0]['size'][0]}"
+              f"x{pages[0]['size'][1]}, first at {pages[0]['vram']}")
+        # Every triangle must name a page the file actually holds, or the GPU
+        # reads whatever VRAM happens to be at that index.
+        stray = sum(1 for tri in tris if tri[13] >= len(pages))
+        assert stray == 0, f"{stray} triangles name a page that is not in the file"
+    else:
+        summary = tim.read_tim_summary(entries[GROUND_TIM])
+        blocks = summary["blocks"]
+        print(f"  {GROUND_TIM:10s} mode {summary['mode']} bpp, "
+              f"image {blocks['image']['w']}x{blocks['image']['h']} at "
+              f"({blocks['image']['x']},{blocks['image']['y']}), "
+              f"clut {blocks['clut']['w']}x{blocks['clut']['h']} at "
+              f"({blocks['clut']['x']},{blocks['clut']['y']})")
+        assert summary["mode"] == 0, "expected a 4-bit TIM"
 
     assert len(data) <= ARCHIVE_LIMIT, (
         f"archive is {len(data)} bytes, over the {ARCHIVE_LIMIT} byte RAM budget"
@@ -235,6 +245,9 @@ def main(argv=None):
                              "(default 2400: one frame's draw)")
     parser.add_argument("--far", type=float,
                         help="drop chunks further than this from the start")
+    parser.add_argument("--pages", type=int, default=32,
+                        help="texture pages to keep in VRAM (default 32; the "
+                             "layout has 88 slots)")
     parser.add_argument("--obj", help="optional OBJ to use as the stage mesh")
     parser.add_argument("--ground-texture",
                         help="PVM/PVR to take the ground page from")
@@ -249,7 +262,7 @@ def main(argv=None):
     info = build_assets(args.out, args.obj, args.ground_texture,
                         args.ground_page, args.ground_prs, args.module,
                         args.module_prs, args.pvm, args.pvm_prs,
-                        table_address, args.triangles, args.far)
+                        table_address, args.triangles, args.far, args.pages)
     print(f"{info['tris']} tris, {info['verts']} verts, "
           f"{info['col_tris']} collision tris, grid {info['grid'][0]}x{info['grid'][1]}")
     print(f"wrote {info['path']} ({info['size']} bytes)")

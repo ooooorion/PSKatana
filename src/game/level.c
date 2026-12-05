@@ -26,7 +26,23 @@ typedef struct {
 	uint8_t  r, g, b, flags;
 	uint8_t  u[3];
 	uint8_t  uv[3];
+	uint16_t page;
+	uint16_t pad;
 } GmdTri;
+
+/* One page out of the .ptx: where its texels and its CLUT are in VRAM, and
+ * what the GPU needs to address them. See tools/pkat/atlas.py for the layout
+ * and why every page starts at a 64 halfword boundary. */
+typedef struct {
+	uint16_t vx, vy, cx, cy, w, h;
+	uint32_t data, clut;
+} PtxPage;
+
+#define MAX_PAGES 88
+
+static uint16_t g_page_tpage[MAX_PAGES];
+static uint16_t g_page_clut[MAX_PAGES];
+static int      g_page_count;
 
 /* Draw distance. 5000 units keeps the triangle count inside one frame's
  * packet arena at the stage's 500 unit cell size. */
@@ -52,20 +68,76 @@ int level_texture_ok(void) {
 	return g_texture_ok;
 }
 
+/* Upload the stage's texture pages. A converted stage brings a .ptx with one
+ * page per texture it uses; the generated test level has a single TIM. */
+static int level_textures(void) {
+	const uint8_t *ptx;
+	int            size = 0, i;
+
+	ptx = (const uint8_t *)asset_get("LAND.PTX", &size);
+	if (ptx && size > 8 && ptx[0] == 'P' && ptx[1] == 'T' && ptx[2] == 'X' &&
+	    ptx[3] == '1') {
+		const uint8_t *base;
+		int            count = ptx[4] | (ptx[5] << 8);
+
+		if (count <= 0 || count > MAX_PAGES)
+			return -1;
+		if (8 + count * (int)sizeof(PtxPage) > size)
+			return -1;
+
+		base = ptx + 8 + count * sizeof(PtxPage);
+		for (i = 0; i < count; i++) {
+			const PtxPage *page = (const PtxPage *)(ptx + 8) + i;
+			RECT           rect, crect;
+
+			if ((const uint8_t *)page + sizeof(PtxPage) > base)
+				return -1;
+			if ((uint32_t)(base - ptx) + page->data + (uint32_t)page->w * page->h / 2 > (uint32_t)size)
+				return -1;
+
+			setRECT(&crect, page->cx, page->cy, 16, 1);
+			LoadImage(&crect, (uint32_t *)(base + page->clut));
+			/* Image width is in VRAM halfwords: four 4-bit texels share one. */
+			setRECT(&rect, page->vx, page->vy, page->w / 4, page->h);
+			LoadImage(&rect, (uint32_t *)(base + page->data));
+
+			g_page_tpage[i] = getTPage(0, 1, page->vx, page->vy);
+			g_page_clut[i] = getClut(page->cx, page->cy);
+		}
+		g_page_count = count;
+		/* The uploads go through the DMA channel; the first frame must not
+		 * draw from VRAM before they land. */
+		DrawSync(0);
+		return count;
+	}
+
+	{
+		const void *tim = asset_get("GROUND.TIM", &size);
+
+		if (!tim)
+			return -1;
+		if (asset_upload_tim(tim, &g_tex_tpage, &g_tex_clut) != 0)
+			return -1;
+		g_page_tpage[0] = g_tex_tpage;
+		g_page_clut[0] = g_tex_clut;
+		g_page_count = 1;
+	}
+	return 1;
+}
+
 int level_load(void) {
-	int         gmd_size = 0, tim_size = 0, col_size = 0;
-	const void *gmd, *col, *tim;
+	int         gmd_size = 0, col_size = 0;
+	const void *gmd, *col;
 	const uint8_t *p;
 
 	gmd = asset_get("LEVEL.GMD", &gmd_size);
 	col = asset_get("LEVEL.COL", &col_size);
-	tim = asset_get("GROUND.TIM", &tim_size);
 
-	if (!gmd || gmd_size < 12 || col == 0 || tim == 0)
+	if (!gmd || gmd_size < 12 || col == 0)
 		return -20;
 
 	p = (const uint8_t *)gmd;
-	if (p[0] != 'G' || p[1] != 'M' || p[2] != 'D' || p[3] != '1')
+	if (p[0] != 'G' || p[1] != 'M' || p[2] != 'D' || p[3] != '2')
 		return -21;
 
 	g_tri_count = (int)*(const uint32_t *)(p + 8);
@@ -75,7 +147,7 @@ int level_load(void) {
 	if (collide_load(col) != 0)
 		return -22;
 
-	g_texture_ok = (asset_upload_tim(tim, &g_tex_tpage, &g_tex_clut) == 0);
+	g_texture_ok = (level_textures() > 0);
 	if (!g_texture_ok)
 		return -23;
 
@@ -150,8 +222,16 @@ int level_draw(const MATRIX *view, int32_t px, int32_t pz) {
 		        (uint8_t)(((int32_t)t->b * shade + FOG_B * (256 - shade)) >> 8));
 
 		setUV3(poly, t->u[0], t->uv[0], t->u[1], t->uv[1], t->u[2], t->uv[2]);
-		poly->clut  = g_tex_clut;
-		poly->tpage = g_tex_tpage;
+		/* Each triangle names its own page; the PS1 carries tpage and clut in
+		 * every polygon packet, so switching between them costs nothing and
+		 * the land keeps 22 pages of the disc's own art. */
+		if (t->page < g_page_count) {
+			poly->tpage = g_page_tpage[t->page];
+			poly->clut  = g_page_clut[t->page];
+		} else {
+			poly->tpage = g_page_tpage[0];
+			poly->clut  = g_page_clut[0];
+		}
 
 		addPrim(&render_ot()[z], poly);
 		drawn++;

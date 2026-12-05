@@ -66,10 +66,10 @@ def _mix(a, b, t):
 
 
 def _uv(x, z):
-    """Texel coordinates scaled into the GTE's 0..255 u range for a 4-bit page."""
+    """Texel coordinates on a 64 texel 4-bit page, which spans u 0..63."""
     u = (int(x) // TEXEL) % 64
     v = (int(z) // TEXEL) % 64
-    return (u * 4, v)
+    return (u, v)
 
 
 def _normal(a, b, c):

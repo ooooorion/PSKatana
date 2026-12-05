@@ -95,6 +95,22 @@ def bgr555(colour, opaque=False):
     return value
 
 
+def page_bytes(pixels, size=64):
+    """One 4-bit page as (texel bytes, CLUT halfwords, palette).
+
+    `texel_bytes` is `size * size / 2` bytes: two 4-bit indices per byte, four
+    per VRAM halfword. That also fixes the width a TIM's image block reports:
+    four texels share a halfword, so a 64 texel page is 16 halfwords wide.
+    """
+    palette = quantise(pixels, 16)
+    if len(palette) < 16:
+        palette += [palette[-1]] * (16 - len(palette))
+    indices = index_image(pixels, palette)
+    texels = pack_4bit(indices, size, size)
+    clut = b"".join(struct.pack("<H", bgr555(c)) for c in palette)
+    return texels, clut, palette
+
+
 def build_4bit_tim(pixels, width=None, height=None, vram=(640, 0),
                    clut_vram=(640, 480), palette=None):
     """Build a complete TIM file from a flat (r, g, b) pixel list.
@@ -128,8 +144,12 @@ def build_4bit_tim(pixels, width=None, height=None, vram=(640, 0),
     out += struct.pack("<IHHHH", 12 + len(clut), clut_vram[0], clut_vram[1], 16, 1)
     out += clut
 
-    # Image block
-    out += struct.pack("<IHHHH", 12 + len(texels), vram[0], vram[1], width, height)
+    # Image block. Width is in VRAM halfwords, not texels: a 4-bit page packs
+    # four texels into each one, so a 64 texel page is 16 halfwords wide.
+    # `LoadImage` copies exactly width * height halfwords, so reporting 64
+    # here would read three quarters of the block past its end.
+    out += struct.pack("<IHHHH", 12 + len(texels), vram[0], vram[1],
+                       width // 4, height)
     out += texels
 
     return bytes(out)

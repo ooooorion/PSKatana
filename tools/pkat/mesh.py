@@ -7,19 +7,24 @@ building LODs) is done offline, because the console has neither the cycles nor
 the RAM to do it at runtime.
 
 Layout:
-    u32 magic 'GMD1'
+    u32 magic 'GMD2'
     u32 vert_count
     u32 tri_count
     verts: int16 x, y, z, pad                      (8 bytes)
     tris:  u16 v0, v1, v2
            u8  r, g, b, flags
            u8  u0, v0, u1, v1, u2, v2
-           u16 pad                                 (16 bytes)
+           u16 page, u16 pad                       (20 bytes)
+
+`page` indexes the texture page the triangle draws with, as the .ptx packs
+it. Growth from GMD1 is that field, which used to be padding, so the magic
+changed: an old archive now fails to load instead of drawing its triangles
+with whatever page index the old padding happened to hold.
 """
 
 import struct
 
-GMD_MAGIC = b"GMD1"
+GMD_MAGIC = b"GMD2"
 TRI_FLAGS_NONE = 0
 TRI_FLAGS_DOUBLE_SIDED = 1 << 0
 TRI_FLAGS_UNLIT = 1 << 1
@@ -30,23 +35,24 @@ class Mesh:
 
     def __init__(self):
         self.verts = []  # list of (x, y, z)
-        self.tris = []   # list of (i0, i1, i2, (r, g, b), (uv0, uv1, uv2), flags)
+        # (i0, i1, i2, (r, g, b), (uv0, uv1, uv2), flags, page)
+        self.tris = []
 
     def vertex(self, x, y, z):
         self.verts.append((int(round(x)), int(round(y)), int(round(z))))
         return len(self.verts) - 1
 
     def tri(self, i0, i1, i2, colour=(128, 128, 128), uv=((0, 0), (0, 0), (0, 0)),
-            flags=TRI_FLAGS_NONE):
-        self.tris.append((i0, i1, i2, colour, uv, flags))
+            flags=TRI_FLAGS_NONE, page=0):
+        self.tris.append((i0, i1, i2, colour, uv, flags, page))
 
     def quad(self, i0, i1, i2, i3, colour=(128, 128, 128), uv=None,
-             flags=TRI_FLAGS_NONE):
+             flags=TRI_FLAGS_NONE, page=0):
         """Two triangles from a quad wound (i0, i1, i2, i3)."""
         if uv is None:
             uv = ((0, 0), (0, 0), (0, 0), (0, 0))
-        self.tri(i0, i1, i2, colour, (uv[0], uv[1], uv[2]), flags)
-        self.tri(i0, i2, i3, colour, (uv[0], uv[2], uv[3]), flags)
+        self.tri(i0, i1, i2, colour, (uv[0], uv[1], uv[2]), flags, page)
+        self.tri(i0, i2, i3, colour, (uv[0], uv[2], uv[3]), flags, page)
 
     def bounds(self):
         xs = [v[0] for v in self.verts]
@@ -66,15 +72,17 @@ def write_gmd(mesh):
     for x, y, z in mesh.verts:
         out += struct.pack("<hhhH", _check16(x), _check16(y), _check16(z), 0)
 
-    for i0, i1, i2, colour, uv, flags in mesh.tris:
+    for i0, i1, i2, colour, uv, flags, page in mesh.tris:
         r, g, b = colour
         out += struct.pack(
-            "<3H10B",
+            "<3H10BHH",
             i0, i1, i2,
             r & 0xFF, g & 0xFF, b & 0xFF, flags,
             uv[0][0] & 0xFF, uv[0][1] & 0xFF,
             uv[1][0] & 0xFF, uv[1][1] & 0xFF,
             uv[2][0] & 0xFF, uv[2][1] & 0xFF,
+            page & 0xFFFF,
+            0,
         )
     return bytes(out)
 
@@ -98,9 +106,9 @@ def read_gmd(data):
         pos += 8
     tris = []
     for _ in range(tc):
-        fields = struct.unpack("<3H10B", data[pos:pos + 16])
+        fields = struct.unpack("<3H10BHH", data[pos:pos + 20])
         tris.append(fields)
-        pos += 16
+        pos += 20
     if pos != len(data):
         raise ValueError(f"GMD has {len(data) - pos} trailing bytes")
     return verts, tris

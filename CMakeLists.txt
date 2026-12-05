@@ -71,15 +71,17 @@ set(PSKatana_ARCHIVE   "${PSKatana_ASSET_DIR}/pskatana.pka")
 option(PSKatana_STAGE "Convert Emerald Coast when the extracted data is present" ON)
 
 set(PSKatana_STAGE_MODULE "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/STG01.PRS.raw")
-set(PSKatana_STAGE_PVM    "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/BEACH01.PRS.raw")
 set(PSKatana_STAGE_ARGS   )
-if(PSKatana_STAGE AND
-   EXISTS "${PSKatana_STAGE_MODULE}" AND EXISTS "${PSKatana_STAGE_PVM}")
-	list(APPEND PSKatana_STAGE_ARGS
-		--module "${PSKatana_STAGE_MODULE}"
-		--pvm    "${PSKatana_STAGE_PVM}"
-	)
+# The act's land names textures from all three of the stage's PVMs: ocean,
+# rock and structure pages live in BEACH02 and BEACH03 as well as BEACH01.
+file(GLOB PSKatana_STAGE_PVMS "${CMAKE_CURRENT_SOURCE_DIR}/.tmp/BEACH0[0-9].PRS.raw")
+if(PSKatana_STAGE AND EXISTS "${PSKatana_STAGE_MODULE}" AND PSKatana_STAGE_PVMS)
+	list(APPEND PSKatana_STAGE_ARGS --module "${PSKatana_STAGE_MODULE}")
+	foreach(PVM IN LISTS PSKatana_STAGE_PVMS)
+		list(APPEND PSKatana_STAGE_ARGS --pvm "${PVM}")
+	endforeach()
 	message(STATUS "Stage: Emerald Coast from ${PSKatana_STAGE_MODULE}")
+	message(STATUS "Textures: ${PSKatana_STAGE_PVMS}")
 else()
 	message(STATUS "Stage: procedural test level (no extracted data in .tmp/)")
 endif()

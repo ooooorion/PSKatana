@@ -82,10 +82,23 @@ having, and `tools/dcst/pvm.py` decodes them: the sand page comes out as a
 clean shoreline gradient and the `m128_cos*` pages as coherent rock, which a
 wrong decode could not produce.
 
-One page is resident at a time for now. Every triangle takes the average
-colour of its own material's page and the archive holds one greyscale copy of
-the most-used page, so the land is shaded, not textured: `tpage` switching per
-chunk is the next step, not a data problem.
+The land now draws with the disc's own pages, one per material. The PS1 carries
+`tpage` and `clut` in every polygon packet, so switching between them is free --
+the only budget is VRAM. `tools/pkat/atlas.py` packs up to 88 pages of 64x64
+4-bit (2 KB each) from x 320 rightwards, below the two framebuffers, and writes
+a `.ptx` describing where each page and its 16 entry CLUT live; `src/game/level.c`
+uploads them and picks per triangle.
+
+Measured on the shipped slice: **22 pages, 46 208 bytes, 84 of 2 396 triangles
+falling back to the shared page** (materials whose texture name no PVM has).
+The stage's textures come from all three of its PVMs -- `BEACH01`, `BEACH02` and
+`BEACH03` -- not just the first: 42 of the land's 86 texlist names live in the
+other two, and leaving them out left 1 455 triangles on a stand-in page.
+
+What is lost with textures on: fog. A textured polygon's RGB is ignored, so the
+fog blend only applies to untextured primitives. Emerald Coast is a bright stage
+with a 5 000 unit draw distance; the alternative is a per-distance CLUT, which is
+what the Dreamcast build spends its palette space on and the PS1 does not have.
 
 ### Sonic's model -- 3 LODs, baked light
 
@@ -198,6 +211,9 @@ What is still missing from the controller, in the order it matters:
 
 ## What the converter produces today
 
+Textures: 22 pages of 64x64 4-bit. Geometry: 20-byte triangles (positions,
+colour, six UV bytes, a page index and padding) so each face names its page.
+
 `tools/pkat/build.py --module ... --pvm ...` walks act 1's land table (152
 chunks at `0x0C9DEB60`), converts each chunk's object graph with its transforms
 into `.gmd`, copies the same triangles into `.col` with the ground flag set
@@ -249,8 +265,13 @@ only acceptance test available on this machine.
 1. ~~**Decode the `0x0400` pages.**~~ Done: they are VQ+mips, decoded by
    `tools/dcst/pvm.py`. What remains is per-chunk `tpage` switching.
 2. **Set pieces.** `SET0100S.BIN` is uncompressed and is a 32-byte header plus
-   32-byte records (788 in `SET0100S`); parse it into `.gmd` and place it with
-   the positions from the module. (~2 days)
+   `struct set_entry` records -- `u16 id, s16 ang_x/y/z, NJS_POINT3 pos,
+   NJS_POINT3 scl` (788 in `SET0100S`). The positions and scales decode (a palm
+   at (-522, 6, 200) scaled 4x), but the file carries no geometry: `id & 0x7FFF`
+   indexes `beach_object_kinds[84]` in `1ST_READ.BIN`, and that table's `param`
+   is NULL for every kind, so the model is reached only through each kind's
+   `step` function. Converting set pieces needs an id to model map that the
+   disc does not carry in data -- see the open question below.
 3. **The land.** Done for act 1's slice: the module needs no relocator
    (`STG01.PRS` is linked at `0x0C900000` and 10 970 of its 10 972
    pointer-like words land inside its own image), so `tools/dcst/module.py`
@@ -266,6 +287,29 @@ only acceptance test available on this machine.
 
 Steps 1, 2 and 4 are independent of the relocator; step 3 is what everything
 else is tested against, so it is worth doing before 5.
+
+## Open question: locating the object models
+
+The stage's set-piece geometry is in `STG01.PRS` the same way the land is --
+`NJS_OBJECT` trees with absolute pointers -- but nothing links a set entry's id
+to one of them. The kinds table in `1ST_READ.BIN` stores `.param = NULL` for all
+84 kinds, so each `step` reaches its model by an absolute address baked into
+the code.
+
+The decompilation's `offsets/modules/stg01/*.txt` give symbol offsets for the
+sections it has decoded -- `land1`, `land2`, `land1_textures`, `obj_beach_textures`,
+`polygon` (a segment at 0x0CAB1410 of 120, 40 and 16 bytes), `shape`, `scripts`,
+`spray`, `wind`, `cycle`, `fish_models` -- and none for the scenery models
+(`beach_palm_*_model`, `beach_bungalow_*`, `beach_rock_*`). Three ways forward,
+in order of cost:
+
+1. Scan the module for `NJS_OBJECT`/`NJS_MODEL` records that are not reachable
+   from the land tables and whose materials index `obj_beach_texlist`. That
+   finds the scenery objects; naming them still needs a size or texture match.
+2. Disassemble the kinds' `step` functions and read the `NJS_OBJECT` addresses
+   they load. Exact, and needs the SH-4 side of the port.
+3. Place nothing and run the act with land and Sonic only, which is what the
+   build does today.
 
 ## What this plan deliberately does not do
 

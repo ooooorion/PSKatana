@@ -149,7 +149,18 @@ class Land:
         self.dropped = 0
         self.slivers = 0
         self.texture_usage = {}  # name -> triangles
+        self.page_names = []     # texture name per page index
+        self.page_counts = []    # triangles per page index
         self.bounds = None
+
+    def page_index(self, name):
+        """The page this texture draws with, adding it if it is new."""
+        try:
+            return self.page_names.index(name)
+        except ValueError:
+            self.page_names.append(name)
+            self.page_counts.append(0)
+            return len(self.page_names) - 1
 
     def report(self):
         lines = [
@@ -166,6 +177,8 @@ class Land:
         if top:
             lines.append("  textures by triangle: "
                          + ", ".join(f"{name} {count}" for name, count in top))
+        if self.page_names:
+            lines.append(f"  {len(self.page_names)} texture pages")
         return "\n".join(lines)
 
 
@@ -245,8 +258,34 @@ def convert(module, table=None, pages=None, uv_page=64, drop_alpha=128,
     for part in chosen:
         _merge(land, part)
 
+    _merge_pages(land)
     land.bounds = land.mesh.bounds() if land.mesh.verts else ((0, 0, 0), (0, 0, 0))
     return land
+
+
+def _merge_pages(land):
+    """Fold page entries that name the same texture.
+
+    Each chunk numbers its own pages from zero, so the merged land names the
+    same texture once per chunk that uses it. Left alone, `sand` would claim a
+    dozen VRAM slots and the atlas would upload the same 2 KB a dozen times.
+    """
+    index = {}
+    names, counts = [], []
+    remap = []
+    for i, name in enumerate(land.page_names):
+        if name not in index:
+            index[name] = len(names)
+            names.append(name)
+            counts.append(0)
+        counts[index[name]] += land.page_counts[i]
+        remap.append(index[name])
+
+    for i, tri in enumerate(land.mesh.tris):
+        page = tri[6]
+        land.mesh.tris[i] = tri[:6] + ((remap[page] if page < len(remap) else 255),)
+    land.page_names = names
+    land.page_counts = counts
 
 
 def _distance(centre, origin):
@@ -259,8 +298,12 @@ def _merge(target, part):
     """Append one chunk's mesh, collision and counters to the whole."""
     offset = len(target.mesh.verts)
     target.mesh.verts.extend(part.mesh.verts)
-    for i0, i1, i2, colour, uv, flags in part.mesh.tris:
-        target.mesh.tri(i0 + offset, i1 + offset, i2 + offset, colour, uv, flags)
+    page_base = len(target.page_names)
+    target.page_names.extend(part.page_names)
+    target.page_counts.extend(part.page_counts)
+    for i0, i1, i2, colour, uv, flags, page in part.mesh.tris:
+        target.mesh.tri(i0 + offset, i1 + offset, i2 + offset, colour, uv,
+                        flags, page + page_base)
     target.collision.extend(part.collision)
     target.chunks += part.chunks
     target.models += part.models
@@ -301,8 +344,12 @@ def _emit(module, model_address, transform, land, names, colours, widths,
         name = ""
         if material and material.texture < len(names):
             name = names[material.texture]
-        colour = colours.get(name) or _diffuse(material)
+        # The page carries the colour now, so the triangle keeps only the
+        # material's own shade: that is what a fogged, untextured fallback
+        # needs, and textured primitives ignore it anyway.
+        colour = _diffuse(material)
         width = widths.get(name, 128)
+        page = land.page_index(name) if name in colours else 255
         flags = mesh.TRI_FLAGS_DOUBLE_SIDED
 
         triangles = []
@@ -333,7 +380,7 @@ def _emit(module, model_address, transform, land, names, colours, widths,
                 else:
                     uv.append((0, 0))
             land.mesh.tri(base + tri[0], base + tri[1], base + tri[2],
-                          colour, tuple(uv), flags)
+                          colour, tuple(uv), flags, page)
             world = tuple(_quantise(points[i]) for i in tri)
             if _xz_area(world) == 0:
                 # A sliver with no footprint cannot be stood on or hit; the
@@ -347,6 +394,8 @@ def _emit(module, model_address, transform, land, names, colours, widths,
         land.texture_usage[name or "<none>"] = (
             land.texture_usage.get(name or "<none>", 0)
             + len(triangles))
+        if page != 255:
+            land.page_counts[page] += len(triangles)
 
 
 def _quantise(point):
@@ -376,22 +425,26 @@ def _diffuse(material):
 
 
 def _uv(u, v, source_width, page_width):
-    """A DC texel coordinate as the PS1's 0..255 u for a 4-bit page.
+    """A DC texel coordinate as the PS1's u, v for a 4-bit page.
 
     The source UVs tile: `m128_sand` repeats every 128 texels and the land's
-    patches run u well past that. The PS1 page is `page_width` texels wide,
-    addressed in 0..255, so the wrap is applied in the source's own terms and
-    then scaled -- getting the order wrong makes every patch take the
-    texture's corner instead of its body.
+    patches run u well past that, so the wrap is applied in the source's own
+    terms and then scaled to the page -- getting the order wrong makes every
+    patch take the texture's corner instead of its body.
+
+    u counts *texels*, 0..63 for a 64 texel page: four texels share a VRAM
+    halfword and the GPU selects the nibble from the low two bits of u, so a
+    64 texel page spans u 0..63 and sits at the start of its tpage window.
     """
     if source_width < 1:
         source_width = 128
     su = u % source_width
-    sv = v
+    sv = v % source_width
     su = int(round(su * page_width / source_width))
+    sv = int(round(sv * page_width / source_width))
     su = min(page_width - 1, max(0, su))
-    sv = int(round(sv * page_width / source_width)) % page_width
-    return (su * (256 // page_width), sv)
+    sv = min(page_width - 1, max(0, sv))
+    return (su, sv)
 
 
 def detail_page(pages, land, size=64):
