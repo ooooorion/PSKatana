@@ -38,7 +38,6 @@
 #define GROUND_ACCEL  4800
 #define AIR_ACCEL     3200
 #define GROUND_DRAG   (-2600)
-#define BRAKE_DRAG    (-6500)
 #define AIR_BRAKE     (-1800)
 #define RESIST_SHIFT  3      /* fraction of the excess over TOP_SPEED shed */
 
@@ -329,8 +328,14 @@ void player_update(Player *p, uint16_t buttons, int32_t cam_yaw) {
 					acc_f += fp_mul(GROUND_ACCEL, FP_ONE);
 				else
 					acc_f += fp_mul(GROUND_ACCEL, FP_ONE) / 2;
-			} else {
-				acc_f += (sf > 0) ? GROUND_DRAG : BRAKE_DRAG;
+			} else if (sf > 0) {
+				/* Rolling to a stop: drag opposes the motion and is clamped to
+				 * it, so it can never reverse the player. Applying the drag
+				 * unconditionally used to accelerate a standing player
+				 * backwards off the stage. */
+				acc_f -= imin(-GROUND_DRAG, sf);
+			} else if (sf < 0) {
+				acc_f += imin(-GROUND_DRAG, -sf);
 			}
 
 			/* Lateral grip. */
@@ -395,8 +400,18 @@ void player_update(Player *p, uint16_t buttons, int32_t cam_yaw) {
 			p->vel.vz += fp_mul(iz, AIR_ACCEL);
 			p->yaw = turn_toward(p->yaw, yaw_from_dir(ix, iz), TURN_RATE);
 		} else {
-			p->vel.vx += (p->vel.vx > 0) ? AIR_BRAKE / 6 : -AIR_BRAKE / 6;
-			p->vel.vz += (p->vel.vz > 0) ? AIR_BRAKE / 6 : -AIR_BRAKE / 6;
+			/* Air drag opposes the motion and is clamped to it, so letting go
+			 * of the stick coasts to a stop instead of accelerating. */
+			int32_t drag = -AIR_BRAKE / 6;
+
+			if (p->vel.vx > 0)
+				p->vel.vx -= imin(drag, p->vel.vx);
+			else
+				p->vel.vx += imin(drag, -p->vel.vx);
+			if (p->vel.vz > 0)
+				p->vel.vz -= imin(drag, p->vel.vz);
+			else
+				p->vel.vz += imin(drag, -p->vel.vz);
 		}
 
 		/* Holding jump keeps the rise going, like the original's jump hold. */
