@@ -266,8 +266,11 @@ only acceptance test available on this machine.
    `tools/dcst/pvm.py`. What remains is per-chunk `tpage` switching.
 2. **Set pieces.** `SET0100S.BIN` is uncompressed and is a 32-byte header plus
    `struct set_entry` records -- `u16 id, s16 ang_x/y/z, NJS_POINT3 pos,
-   NJS_POINT3 scl` (788 in `SET0100S`). The positions and scales decode (a palm
-   at (-522, 6, 200) scaled 4x), but the file carries no geometry: `id & 0x7FFF`
+   NJS_POINT3 scl` (788 in `SET0100S`, 989 in `SET0101S`). The positions and
+   scales decode (a palm at (-522, 6, 200) scaled 4x), and
+   `python -m pkat.setpieces ../.tmp/SET0101S.BIN --near 2762,0,-1229` reports
+   989 placements over 48 kinds, 568 of them within 2 000 units of the start.
+   The file carries no geometry: `id & 0x7FFF`
    indexes `beach_object_kinds[84]` in `1ST_READ.BIN`, and that table's `param`
    is NULL for every kind, so the model is reached only through each kind's
    `step` function. Converting set pieces needs an id to model map that the
