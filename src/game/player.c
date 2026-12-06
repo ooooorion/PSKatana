@@ -30,7 +30,6 @@
 #include "collide.h"
 #include "camera.h"
 #include "../ps1/render.h"
-#include "../ps1/render.h"
 #include "../core/fixed.h"
 
 /* Speeds are Q12: FP_ONE is one world unit per frame, i.e. 60 units/s. The
@@ -58,6 +57,17 @@
 
 #define ROLL_UNCURL   SCALED(8 * FP_ONE)
 #define SPINDASH_MAX  8
+
+/* Friction, which is what keeps a standing Sonic standing. Gravity is resolved
+ * into the surface's own axes, so on a slope it always has a component along
+ * the surface -- and a beach slopes every way at once. The drag and grip below
+ * are dampers that only ever slow motion that is already there, so nothing
+ * opposed that component and a player left alone crept sideways down the sand
+ * about two units a second until he walked off the shipped slice and the stage
+ * put him back at the start. Above this normal.y (about 44 degrees) the sand
+ * does not hold him and sliding is the right answer. */
+#define STAND_LEVEL   3000
+#define STAND_SPEED   SCALED(2 * FP_ONE)
 #define FALL_LIMIT    SCALED(24 * FP_ONE)
 
 /* The character's own space: the mesh is converted 210 units tall, sixteen
@@ -371,6 +381,15 @@ void player_update(Player *p, uint16_t buttons, int32_t cam_yaw) {
 		gn = -fp_mul(GRAVITY, fr.n[1]);
 		gl = -fp_mul(GRAVITY, fr.l[1]);
 
+		/* Friction holds a player who is not driving anything: his own
+		 * tangential gravity is cancelled while he stands on sand the sand can
+		 * keep him on. */
+		if (!stick && p->state != PLAYER_ROLL && p->level > STAND_LEVEL &&
+		    iabs(sf) < STAND_SPEED && iabs(sl) < STAND_SPEED) {
+			gf = 0;
+			gl = 0;
+		}
+
 		acc_f += gf;
 		acc_n += gn;
 		acc_l += gl;
@@ -445,6 +464,15 @@ void player_update(Player *p, uint16_t buttons, int32_t cam_yaw) {
 		}
 
 		frame_compose(&fr, sf, sn, sl, &p->vel);
+
+		/* Standing still holds the ground outright. Cancelling gravity's
+		 * tangential component above stops the creep being driven; this stops
+		 * whatever is left of it from moving him, so a player who touches
+		 * nothing stays exactly where he is. */
+		if (!stick && p->state == PLAYER_STAND && p->level > STAND_LEVEL) {
+			p->vel.vx = 0;
+			p->vel.vz = 0;
+		}
 	} else if (!p->grounded) {
 		/* --- air --- */
 		p->air_frames++;
