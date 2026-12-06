@@ -16,12 +16,19 @@
 #include "collide.h"
 #include "../core/fixed.h"
 
-/* Lengths are the camera's own, in the 210 unit world the step was tuned in;
- * SCALED() puts them into the act's units (see player.h). */
-#define CAM_DISTANCE SCALED(1000)
-#define CAM_PITCH    14
+/* Lengths are the act's own, taken from the act's camera layout rather than
+ * guessed: `distance` in CAM0100S (64 byte entries, the last field) ranges 18
+ * to 204, median 48, and 40.4 is by far the commonest, so 40 is what the disc
+ * itself chases Sonic at -- three body lengths behind a 13 unit Sonic. The old
+ * 1 000 in the 210 unit test world was 62 act units, five body lengths, and
+ * read as a view of the level rather than a chase. */
+#define CAM_DISTANCE SCALED(640)
+/* The disc's collisions put the camera 15 above the point they look at, which
+ * is 7.5 above the player's feet (camera_start_at_player's constant), and 15
+ * over 50 back is 17 degrees of pitch -- 12 of this build's 256 to a turn. */
+#define CAM_PITCH    12
 #define CAM_LAG      3      /* of 8: how fast the yaw follows the player */
-#define CAM_TARGET_Y SCALED(140)
+#define CAM_TARGET_Y SCALED(120)
 #define CAM_MIN_Y    SCALED(90)   /* clearance to keep above the ground */
 
 void camera_init(Camera *c) {
