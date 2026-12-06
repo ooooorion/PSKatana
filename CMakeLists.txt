@@ -97,6 +97,12 @@ if(PSKatana_STAGE AND EXISTS "${PSKatana_STAGE_MODULE}" AND PSKatana_STAGE_PVMS)
 	# 2 400 slice did not: act 1 begins on its land's edge, so a player who slid
 	# a step backwards fell out of the world.
 	list(APPEND PSKatana_STAGE_ARGS --triangles 3400)
+	# The archive is one buffer, so the land's subdivision and the act's set
+	# pieces compete for the same 448 KiB. Measured: 3 400 land triangles split
+	# at 80 units take 8 027 drawn triangles, and 1 600 triangles of set pieces
+	# -- 19 placements of 11 kinds, the palms and bushes around the start -- fit
+	# beside them at 442 780 bytes. At 64 units the same pairs come to 482 148,
+	# over the budget; at 600 set-piece triangles the beach is empty.
 	message(STATUS "Textures: ${PSKatana_STAGE_PVMS}")
 	if(EXISTS "${PSKatana_STAGE_PROPS_PVM}" AND PSKatana_STAGE_SETS)
 		list(APPEND PSKatana_STAGE_ARGS

@@ -283,9 +283,9 @@ triangle budget is met. Measured, act 1:
 |---|---|
 | chunks in the act | 152 |
 | triangles in the act | 15 771 |
-| triangles shipped | 8 152 drawn (3 400 land from act 1's start, subdivided, plus 590 of set pieces) |
-| archive | 426 504 bytes of `ARCHIVE_LIMIT` 448 * 1024 |
-| collision | 3 264 triangles, 18x20 grid of 128-unit cells |
+| triangles shipped | 7 576 drawn (3 400 land triangles from act 1's start, split at 80 units, plus 1 592 of set pieces) |
+| archive | 442 780 bytes of `ARCHIVE_LIMIT` 448 * 1024 |
+| collision | 3 502 triangles, 18x20 grid of 128-unit cells |
 | sliver triangles | drawn, not collided (zero XZ footprint) |
 
 `src/game/asset.c` sizes its resident buffer with the same 448 KiB limit, in
@@ -329,11 +329,19 @@ blockers the act uses to keep the player out of places it does not draw.
 
 ## Subdividing the large triangles
 
-`--subdivide <units>` (default 64) splits any drawn land triangle whose longest
+`--subdivide <units>` (default 80) splits any drawn land triangle whose longest
 edge exceeds that into four, twice over, sharing midpoint vertices between
 neighbours so the surface stays closed, with each midpoint's UV the integer mean
 of its parents'. Collision is untouched, so the ground the player walks on is
 the same surface before and after.
+
+The 80 is a budget figure, not a shape one: the land's subdivision and the act's
+set pieces draw from the same 448 KiB archive. Measured, at 3 400 land
+triangles: splitting at 64 units gives 8 152 drawn triangles, which leaves no
+room for scenery (1 600 set-piece triangles beside it come to 482 148 bytes,
+over the limit), while at 80 units the same pairs come to 442 780 and 7 576.
+Both matter to the look -- a finer split keeps more triangles' tiling exact, the
+scenery is the act's own palms and bushes -- so the split gives way.
 
 The reason was the one thing the UV work left standing: the PS1 interpolates
 UVs affinely, so a triangle spanning tens of metres of sand samples its texture
@@ -369,8 +377,8 @@ Two changes fix it:
   `atlas.build` has placed the pages. `land.fit_uvs` then scales each triangle
   to its page, shifts it by whole tiles so it keeps its place in the pattern
   (so neighbouring pieces of one patch still line up), and divides it by a
-  whole factor only when it covers more than the page can address. 3 163 of the
-  8 152 triangles keep their tiling exactly; the rest draw it coarser, but
+  whole factor only when it covers more than the page can address. 2 779 of
+  the 7 576 triangles keep their tiling exactly; the rest draw it coarser, but
   continuously, instead of folding it back on itself.
 * **A page repeats its tile.** One 64-texel tile per page can show exactly one
   tile per triangle, and the GPU's other two ways of repeating are closed off:
@@ -390,8 +398,29 @@ against its page's 128-texel block so a corner that would read a neighbour
 fails the build.
 
 `docs/shots/act1-tiled.png` is the same view as the subdivided shot: the
-diagonal bands are gone and the ground reads as grain at a consistent scale,
-with 2 663 of 8 152 triangles in frame at 15 fps, unchanged from before the fix.
+diagonal bands are gone and the ground reads as grain at a consistent scale.
+
+## Set pieces
+
+`SET0101S.BIN` places 989 objects on act 1's land; `tools/pkat/scenery.py` keeps
+the ones whose kind has a model in the stage module and which stand on the
+converted ground. The build now ships **19 placements of 11 kinds** -- 4 bushes,
+4 grass tufts, 3 rocks, the palm `YASI3` and three more -- 1 592 triangles, for
+the reason above: they and the land share one archive. At the old 600-triangle
+budget the beach had 8 objects and no duplicates.
+
+What is left is the *other* 22 kinds, 339 placements (rings, springs, item
+boxes, the dolphin, Tikal's markers), which have no model the converter can
+find: the disc's kinds table gives `.param = NULL` for all 84 of them, so each
+kind's `step` function reaches its `NJS_OBJECT` by an address baked into SH-4
+code. The three ways forward are in the open question below; the cheapest is
+still the scan for unreachable `NJS_OBJECT` trees whose materials index
+`obj_beach_texlist`.
+
+The spawn camera looks down onto the cliff the player stands on, so none of
+these 19 placements is in the frame `docs/shots/` captures -- they are on the
+beach below it. Verifying them on screen needs the camera off its fixed spawn
+view, and this build has no input to move it.
 
 ## The frame budget
 
@@ -464,7 +493,8 @@ only acceptance test available on this machine.
 
 1. ~~**Decode the `0x0400` pages.**~~ Done: they are VQ+mips, decoded by
    `tools/dcst/pvm.py`. What remains is per-chunk `tpage` switching.
-2. **Set pieces.** `SET0100S.BIN` is uncompressed and is a 32-byte header plus
+2. **Set pieces.** Partly done: 19 placements of 11 kinds ship (see *Set
+   pieces* above). `SET0100S.BIN` is uncompressed and is a 32-byte header plus
    `struct set_entry` records -- `u16 id, s16 ang_x/y/z, NJS_POINT3 pos,
    NJS_POINT3 scl` (788 in `SET0100S`, 989 in `SET0101S`). The positions and
    scales decode (a palm at (-522, 6, 200) scaled 4x), and

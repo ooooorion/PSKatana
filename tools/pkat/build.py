@@ -400,10 +400,12 @@ def main(argv=None):
                         help="every --pvm is PRS compressed")
     parser.add_argument("--table",
                         help="land table address in the module, as hex")
-    parser.add_argument("--subdivide", type=float, default=64.0,
+    parser.add_argument("--subdivide", type=float, default=80.0,
                         help="split land triangles with an edge longer "
                              "than this many units, for the affine "
-                             "texture mapping (default 64)")
+                             "texture mapping (default 80: 64 is better for "
+                             "the texture fit but does not leave the archive "
+                             "room for the act's set pieces)")
     parser.add_argument("--triangles", type=int, default=2400,
                         help="triangle budget for the converted land "
                              "(default 2400: one frame's draw)")
@@ -419,10 +421,12 @@ def main(argv=None):
                         help="the PVM the set pieces' textures come from "
                              "(OBJ_BEACH.PRS); its pages are matched to the "
                              "module's texlist by name")
-    parser.add_argument("--props", type=int, default=600,
+    parser.add_argument("--props", type=int, default=1600,
                         help="triangle budget for the converted set pieces "
-                             "(default 600: a handful of palms with the fences "
-                             "and tufts that stand among them)")
+                             "(default 1600: 19 placements of 11 kinds -- the "
+                             "palms, bushes and rocks that stand around the "
+                             "start, all that the archive can hold beside the "
+                             "land)")
     parser.add_argument("--props-report", action="store_true",
                         help="print every kind's model, object address and "
                              "triangle count")
