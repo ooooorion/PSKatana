@@ -98,11 +98,11 @@ if(PSKatana_STAGE AND EXISTS "${PSKatana_STAGE_MODULE}" AND PSKatana_STAGE_PVMS)
 	# a step backwards fell out of the world.
 	list(APPEND PSKatana_STAGE_ARGS --triangles 3400)
 	# The archive is one buffer, so the land's subdivision and the act's set
-	# pieces compete for the same 448 KiB. Measured: 3 400 land triangles split
-	# at 80 units take 8 027 drawn triangles, and 1 600 triangles of set pieces
-	# -- 19 placements of 11 kinds, the palms and bushes around the start -- fit
-	# beside them at 442 780 bytes. At 64 units the same pairs come to 482 148,
-	# over the budget; at 600 set-piece triangles the beach is empty.
+	# pieces compete for the same 448 KiB. A bigger set-piece budget was measured
+	# and dropped: at 1 600 triangles it places 19 objects, none of them in the
+	# spawn frame (all 54 to 73 degrees off the camera's view axis) and 8 of them
+	# across land the slice does not ship. The archive's last 16 KiB is better
+	# spent on the split, which is what keeps the sand's tiling exact.
 	message(STATUS "Textures: ${PSKatana_STAGE_PVMS}")
 	if(EXISTS "${PSKatana_STAGE_PROPS_PVM}" AND PSKatana_STAGE_SETS)
 		list(APPEND PSKatana_STAGE_ARGS

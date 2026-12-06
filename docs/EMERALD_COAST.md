@@ -404,23 +404,28 @@ diagonal bands are gone and the ground reads as grain at a consistent scale.
 
 `SET0101S.BIN` places 989 objects on act 1's land; `tools/pkat/scenery.py` keeps
 the ones whose kind has a model in the stage module and which stand on the
-converted ground. The build now ships **19 placements of 11 kinds** -- 4 bushes,
-4 grass tufts, 3 rocks, the palm `YASI3` and three more -- 1 592 triangles, for
-the reason above: they and the land share one archive. At the old 600-triangle
-budget the beach had 8 objects and no duplicates.
+converted ground. The build ships **8 placements of 8 kinds**, 590 triangles:
+the palm `YASI3`, the arch rock, boulders, a bush and grass tufts.
 
-What is left is the *other* 22 kinds, 339 placements (rings, springs, item
-boxes, the dolphin, Tikal's markers), which have no model the converter can
-find: the disc's kinds table gives `.param = NULL` for all 84 of them, so each
-kind's `step` function reaches its `NJS_OBJECT` by an address baked into SH-4
-code. The three ways forward are in the open question below; the cheapest is
-still the scan for unreachable `NJS_OBJECT` trees whose materials index
-`obj_beach_texlist`.
+A 1 600-triangle set-piece budget was measured and dropped. It places 19 objects
+of 11 kinds (1 592 triangles), and measured against the spawn view with
+`.tmp/props_view.py`:
 
-The spawn camera looks down onto the cliff the player stands on, so none of
-these 19 placements is in the frame `docs/shots/` captures -- they are on the
-beach below it. Verifying them on screen needs the camera off its fixed spawn
-view, and this build has no input to move it.
+| | |
+|---|---|
+| in the spawn frame (53 x 40 degree view) | **0 of 19** -- every one is 54 to 73 degrees off the camera's axis |
+| reachable on foot (continuous ground from the spawn) | 11 of 19 |
+| across land the slice does not ship | 8 of 19 -- 11 to 19 of their 24 ground samples find no ground |
+
+So the extra ~1 000 triangles buy scenery the player cannot see from where the
+act starts, a third of it stranded on ground that is not there. The archive's
+last 16 KiB goes back to the land split -- 64 units, 3 163 exact-tiling
+triangles instead of 80 units and 2 779 -- which is inside the one frame that
+can be captured. The props become worth having once the land slice is larger
+(streaming, or a bigger archive) and the objects stand on it.
+
+What is left is the 42 kinds with no model (339 placements: rings, springs,
+item boxes, the dolphin, Tikal's markers) -- see *Object trees with no name*.
 
 ## The frame budget
 
@@ -493,8 +498,9 @@ only acceptance test available on this machine.
 
 1. ~~**Decode the `0x0400` pages.**~~ Done: they are VQ+mips, decoded by
    `tools/dcst/pvm.py`. What remains is per-chunk `tpage` switching.
-2. **Set pieces.** Partly done: 19 placements of 11 kinds ship (see *Set
-   pieces* above). `SET0100S.BIN` is uncompressed and is a 32-byte header plus
+2. **Set pieces.** Partly done: 8 placements ship, and the objects behind the 42
+   nameless kinds are located but not matched (`--scan-objects`, see
+   *Object trees with no name*). `SET0100S.BIN` is uncompressed and is a 32-byte header plus
    `struct set_entry` records -- `u16 id, s16 ang_x/y/z, NJS_POINT3 pos,
    NJS_POINT3 scl` (788 in `SET0100S`, 989 in `SET0101S`). The positions and
    scales decode (a palm at (-522, 6, 200) scaled 4x), and
@@ -504,7 +510,7 @@ only acceptance test available on this machine.
    indexes `beach_object_kinds[84]` in `1ST_READ.BIN`, and that table's `param`
    is NULL for every kind, so the model is reached only through each kind's
    `step` function. Converting set pieces needs an id to model map that the
-   disc does not carry in data -- see the open question below.
+   disc does not carry in data -- see *Object trees with no name*.
 3. **The land.** Done for act 1's slice: the module needs no relocator
    (`STG01.PRS` is linked at `0x0C900000` and 10 970 of its 10 972
    pointer-like words land inside its own image), so `tools/dcst/module.py`
@@ -526,28 +532,53 @@ only acceptance test available on this machine.
 Steps 1, 2 and 4 are independent of the relocator; step 3 is what everything
 else is tested against, so it is worth doing before 5.
 
-## Open question: locating the object models
+## Object trees with no name
 
 The stage's set-piece geometry is in `STG01.PRS` the same way the land is --
 `NJS_OBJECT` trees with absolute pointers -- but nothing links a set entry's id
 to one of them. The kinds table in `1ST_READ.BIN` stores `.param = NULL` for all
-84 kinds, so each `step` reaches its model by an absolute address baked into
-the code.
+84, so each `step` reaches its model by an absolute address baked into the code.
 
-The decompilation's `offsets/modules/stg01/*.txt` give symbol offsets for the
-sections it has decoded -- `land1`, `land2`, `land1_textures`, `obj_beach_textures`,
-`polygon` (a segment at 0x0CAB1410 of 120, 40 and 16 bytes), `shape`, `scripts`,
-`spray`, `wind`, `cycle`, `fish_models` -- and none for the scenery models
-(`beach_palm_*_model`, `beach_bungalow_*`, `beach_rock_*`). Three ways forward,
-in order of cost:
+**What the code says.** 42 of the 84 kinds resolve to a model by reading the
+module's own code; the other 42 do not, and the reason is not a missing parser.
+Their `step` pointers are P1-mirror addresses (`0x8C......` against the module's
+`0x0C900000`), i.e. functions in the **main program**. Decoding
+`.tmp/1ST_READ.BIN` at its load address `0x0C010000` gives 12 of the first 20 of
+those functions ending in `rts`/`nop` with 13 to 83 literals each, while the
+other candidate bases (`0x8C008000`, `0x8C00C000`, `0x8C000000`) decode to noise.
+What those literals name is main-program data (`0x8C19F530`, `0x8C1B9744`, ...),
+not the stage module, so the models for rings, springs, item boxes and common
+grass are not in `STG01.PRS` at all. A handful of the 42 do have their `step` in
+the module -- `O PARASOL`, `O PIER`, `O BIGROCK`, `O DOLPHIN`, `S BASS` -- and
+their literals land on module data that is not an `NJS_OBJECT` (evalflags
+`0x100080`, model pointer `0x0000F000`): a task or motion record, whose object
+is reached some other way.
 
-1. Scan the module for `NJS_OBJECT`/`NJS_MODEL` records that are not reachable
-   from the land tables and whose materials index `obj_beach_texlist`. That
-   finds the scenery objects; naming them still needs a size or texture match.
-2. Disassemble the kinds' `step` functions and read the `NJS_OBJECT` addresses
-   they load. Exact, and needs the SH-4 side of the port.
-3. Place nothing and run the act with land and Sonic only, which is what the
-   build does today.
+**What the module holds anyway.** `python -m pkat.build --scan-objects` lists
+every `NJS_OBJECT` in `STG01.PRS` that neither the land tables nor a resolved
+kind draws: **306 trees, 11 763 triangles**. The largest:
+
+| address | triangles | size (model units) | textures | likely |
+|---|---|---|---|---|
+| `0x0CAA132C` | 1 250 | 1000 x 0 x 1000 | `am_sea210_64` | the sea plane |
+| `0x0CA2E428` | 344 | 17 x 14 x 44 | `am_sea01_32`..`am_sea04_64` | a bush |
+| `0x0CA2B1B0`, `0x0CA288D4` | 306 each | 150 x 27 x 112 | `am_sea14_64`..`am_sea17_128` | palms |
+| `0x0CA74F68`, `0x0CA795B4` | 164, 157 | 50 x 45 x 50 | `am_sea10_128`, `am_sea12_128` | boulders |
+| `0x0CA8E15C` | 144 | 294 x 624 x 219 | `m128_fall1` | the waterfall (`O TAKI`) |
+| `0x0CA1EB08` | 104 | 4059 x 1649 x 4036 | `am_sea210_64` | the far sea/sky box |
+
+The plan's first route, now a command instead of a script. What it cannot do by
+itself is *name* them -- the data carries no name, so a kind has to be matched by
+size and texture. The waterfall is unambiguous; palms and boulders need the set
+entry's scale multiplied in before a match is safe, and the main-program models
+need the main image converted, which is a separate pipeline. Three ways forward:
+
+1. ~~Scan the module for unreachable `NJS_OBJECT` trees.~~ Done,
+   `--scan-objects`; the pool is listed above. Still open: matching those trees
+   to kinds.
+2. Convert the main program's model data, which is where most of the 42 nameless
+   kinds actually point.
+3. Place nothing more and run the act with land, the 8 set pieces and Sonic.
 
 ## What this plan deliberately does not do
 

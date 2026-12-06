@@ -274,6 +274,42 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
     }
 
 
+def scan_objects(module_path, module_prs=False, pvm_path=None,
+                 table_address=None):
+    """Print the object trees the stage module holds and nothing draws yet.
+
+    These are the set-piece kinds that resolve to no model (see
+    `docs/EMERALD_COAST.md`): the module still holds their geometry, and the
+    data carries no name for it, so the listing is what an identification has
+    to work from -- triangles, size and the textures the materials index.
+    """
+    with open(module_path, "rb") as handle:
+        data = handle.read()
+    if module_prs:
+        data = prs.decompress(data)
+    module = dcs_module.Module(data)
+
+    names = []
+    if pvm_path:
+        with open(pvm_path, "rb") as handle:
+            raw = handle.read()
+        for tex in dctex.load(raw, module_prs):
+            names.append(tex.name.lower())
+
+    module.find_land_table(table_address)
+    found_kinds, _texlist = scenery.resolve(module, names)
+    pool = scenery.unclaimed(module, found_kinds, names)
+    resolved = sum(1 for kind in found_kinds if kind.object)
+    print(f"kinds with a model: {resolved} of {len(found_kinds)}")
+    print(f"object trees in the module that nothing draws: {len(pool)}, "
+          f"{sum(entry[0] for entry in pool)} triangles")
+    print(f"{'address':>12} {'tris':>5} {'size x,y,z':>18}  textures")
+    for count, address, size, textures in pool[:20]:
+        print(f"{address:#012x} {count:5d} {size[0]:6.0f},{size[1]:6.0f},"
+              f"{size[2]:6.0f}  {', '.join(textures[:4])}")
+    return 0
+
+
 def verify(path):
     with open(path, "rb") as handle:
         data = handle.read()
@@ -388,7 +424,7 @@ def verify(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Build PSKatana assets.")
-    parser.add_argument("--out", required=True, help="output directory")
+    parser.add_argument("--out", help="output directory")
     parser.add_argument("--module",
                         help="a decompressed stage module (STG01.PRS) to "
                              "convert instead of the generated level")
@@ -400,12 +436,10 @@ def main(argv=None):
                         help="every --pvm is PRS compressed")
     parser.add_argument("--table",
                         help="land table address in the module, as hex")
-    parser.add_argument("--subdivide", type=float, default=80.0,
+    parser.add_argument("--subdivide", type=float, default=64.0,
                         help="split land triangles with an edge longer "
                              "than this many units, for the affine "
-                             "texture mapping (default 80: 64 is better for "
-                             "the texture fit but does not leave the archive "
-                             "room for the act's set pieces)")
+                             "texture mapping (default 64)")
     parser.add_argument("--triangles", type=int, default=2400,
                         help="triangle budget for the converted land "
                              "(default 2400: one frame's draw)")
@@ -421,12 +455,10 @@ def main(argv=None):
                         help="the PVM the set pieces' textures come from "
                              "(OBJ_BEACH.PRS); its pages are matched to the "
                              "module's texlist by name")
-    parser.add_argument("--props", type=int, default=1600,
+    parser.add_argument("--props", type=int, default=600,
                         help="triangle budget for the converted set pieces "
-                             "(default 1600: 19 placements of 11 kinds -- the "
-                             "palms, bushes and rocks that stand around the "
-                             "start, all that the archive can hold beside the "
-                             "land)")
+                             "(default 600: a handful of palms with the fences "
+                             "and tufts that stand among them)")
     parser.add_argument("--props-report", action="store_true",
                         help="print every kind's model, object address and "
                              "triangle count")
@@ -446,10 +478,19 @@ def main(argv=None):
                         help="page index inside --ground-texture")
     parser.add_argument("--ground-prs", action="store_true",
                         help="--ground-texture is PRS compressed")
+    parser.add_argument("--scan-objects", action="store_true",
+                        help="list the object trees in the module that the "
+                             "land and the resolved kinds do not draw, and "
+                             "exit without converting")
     parser.add_argument("--verify", action="store_true", help="re-parse the output")
     args = parser.parse_args(argv)
 
     table_address = int(args.table, 16) if args.table else None
+    if args.scan_objects:
+        return scan_objects(args.module, args.module_prs, args.props_pvm or
+                            (args.pvm[0] if args.pvm else None), table_address)
+    if not args.out:
+        parser.error("--out is required unless --scan-objects is given")
     info = build_assets(args.out, args.obj, args.ground_texture,
                         args.ground_page, args.ground_prs, args.module,
                         args.module_prs, args.pvm, args.pvm_prs,

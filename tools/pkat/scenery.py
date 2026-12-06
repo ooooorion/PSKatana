@@ -529,6 +529,73 @@ def resolve(module, page_names=()):
     return entries, scenery_texlist
 
 
+# -- the scenery pool ------------------------------------------------------
+
+
+def unclaimed(module, found_kinds, page_names=()):
+    """Object trees in the module that neither the land nor a kind draws.
+
+    The set files place 84 kinds and half of them resolve to no model: their
+    `step` lives in the main program, whose literals name data outside this
+    module (see `docs/EMERALD_COAST.md`). What the module still holds is the
+    stage's own scenery pool, and this is it -- every `NJS_OBJECT` the module
+    contains, less the trees the land tables reach and the models the resolved
+    kinds already draw.
+
+    No name comes with any of them: the kinds table's `param` is NULL for all
+    84, so identification has to work from what is here -- triangle count,
+    extent in the model's own units, and the textures its materials index. A
+    300-triangle tree 150 units across is a palm; the 144-triangle tree
+    textured `m128_fall1` is the waterfall.
+
+    Returns `[(triangles, address, size, textures)]`, largest first.
+    """
+    used = set()
+    for table in module.land_tables():
+        for index in range(table.count):
+            entry = module.entry(table.entries + index * 36)
+            if entry.object:
+                used.update(_tree(module, entry.object)[1])
+    used.update(kind.object for kind in found_kinds if kind.object)
+
+    pool = []
+    for address in range(module.base,
+                         module.base + len(module.data) - OBJECT_SIZE, 4):
+        if address in used or not object_ok(module, address):
+            continue
+        triangles = triangles_of(module, address)
+        if not triangles:
+            continue
+        pool.append((len(triangles), address, _extent(triangles),
+                     _texture_names(module, address, page_names)))
+    pool.sort(reverse=True)
+    return pool
+
+
+def _extent(triangles):
+    """x, y, z size of a tree, in its own units."""
+    points = [point for corners in triangles for point in corners[:3]]
+    return tuple(max(p[i] for p in points) - min(p[i] for p in points)
+                 for i in range(3))
+
+
+def _texture_names(module, root, page_names):
+    """The texlist names a tree's materials index, in order, without repeats."""
+    indices = []
+    for node in _tree(module, root)[1]:
+        if not object_ok(module, node):
+            continue
+        model = module.u32(node + 4)
+        count = module.u32(model + 20) >> 16
+        materials = module.u32(model + 16)
+        for i in range(count):
+            index = module.material(materials + i * MATERIAL_SIZE).texture
+            if index not in indices:
+                indices.append(index)
+    return tuple(page_names[i] if i < len(page_names) else f"#{i}"
+                 for i in indices)
+
+
 # -- placement -------------------------------------------------------------
 
 
