@@ -249,6 +249,46 @@ vertices. So every length the step and the camera use goes through
 tall, which keeps its integer vertices fine-grained -- is drawn at 1/16 through
 its object matrix. Angles, frame counts and fractions do not scale.
 
+### Why Sonic was drawn too small: the GTE's divide saturates
+
+The camera at the disc's own distance (40 units behind a 13 unit Sonic, about
+three body lengths) still put a body on screen a fifth of the size it should be.
+The geometry was right; the projection was not. The GTE's perspective divide
+saturates, turning H/SZ into at most 2, so anything nearer than **H/2** is
+projected as if it stood at H/2 and stops growing as it comes closer.
+
+That was measured rather than reasoned. A 26 unit pillar drawn in world space
+with the view matrix alone, standing on the player with SZ 44 and H 320 --
+H/SZ 7.3 against a limit of 2 -- came out **49 pixels tall instead of the 189**
+the formula gives, and the GTE's own SZX/SZY for its top and base read 84 and
+133 against the 51 and 244 predicted. Raising H to 960 changed nothing (still
+saturated); dropping it to 32 did, which is what pinned the limit at 2 and not
+at some emulator quirk. Sonic, at 44 units, was drawn at 1.9 pixels per unit
+while the far stage, past H/2, was projected correctly -- so the near field
+looked small *and* the stage behind it looked normal, which is exactly what the
+screenshots showed.
+
+Scaling the world up does not help: magnification is pixels per world unit, so
+a uniformly scaled scene keeps its proportions. What works is moving the near
+field out of the saturated range. Every vertex the stage and the player submit
+is now `(world - eye) * RENDER_SCALE` with the view matrix carrying no
+translation, and H is `RENDER_H` (`src/ps1/render.h`). At 8 and 227 -- 227 being
+the Dreamcast build's 70 degree PERSPECTIVE on a 4:3 screen -- the player sits
+376 render units out with H/SZ 0.6, clear of the limit, and lands at 59 pixels:
+**about a quarter of the screen**, which is what a chase camera at the disc's
+distance should give.
+
+Two things fell out of it. Triangles nearer than H/2 are now dropped per vertex
+instead of per centroid (one vertex behind the eye smears a triangle across the
+whole frame), and the player is nudged eight ordering-table buckets toward the
+viewer, because the 64 unit land chunks he stands on sort into the same bucket
+and, the stage being submitted after him, painted over him.
+
+`docs/shots/act1-render-scale.png` is the spawn frame with all of that in place:
+Sonic stands a quarter of the screen tall on the sand instead of a fifth of an
+inch of blue, and the streak on the left is the 64 unit land chunk nearest the
+eye, now magnified to its true size.
+
 What is still missing from the controller, in the order it matters:
 
 1. **Loops and ceilings.** The ground query only accepts `ny > 0` triangles, so

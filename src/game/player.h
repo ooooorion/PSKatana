@@ -59,7 +59,9 @@ typedef struct {
 
 void player_init(Player *p, int32_t x, int32_t z);
 void player_update(Player *p, uint16_t buttons, int32_t cam_yaw);
-int  player_draw(const Player *p, const MATRIX *view);
+/* `eye` is the camera in act units: the mesh is placed and scaled into render
+ * space from it (see ps1/render.h). */
+int  player_draw(const Player *p, const MATRIX *view, const VECTOR *eye);
 
 /* Bind the character mesh from the archive. Returns 0 and leaves the box
  * placeholder in use when SONIC.GMD is not there. */

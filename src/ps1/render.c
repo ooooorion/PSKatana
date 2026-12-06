@@ -49,7 +49,7 @@ void render_init(int r, int g, int b) {
 	gte_SetGeomOffset(SCREEN_XRES / 2, SCREEN_YRES / 2);
 	/* Screen distance: 320 gives roughly a 53 degree horizontal field of view,
 	 * close to the Dreamcast build's default camera. */
-	gte_SetGeomScreen(320);
+	gte_SetGeomScreen(RENDER_H);
 
 	SetDispMask(1);
 }

@@ -56,6 +56,17 @@ static int      g_page_count;
 #define HUD_RESERVE 8192
 #define FAR_SQ    (FAR_PLANE * FAR_PLANE)
 
+/* View-space z of a world point, in render units (see ps1/render.h). */
+static int32_t render_z(const MATRIX *view, const VECTOR *eye,
+                        int32_t x, int32_t y, int32_t z) {
+	int32_t rx = (x - eye->vx) * RENDER_SCALE;
+	int32_t ry = (y - eye->vy) * RENDER_SCALE;
+	int32_t rz = (z - eye->vz) * RENDER_SCALE;
+
+	return ((int32_t)view->m[2][0] * rx + (int32_t)view->m[2][1] * ry +
+	        (int32_t)view->m[2][2] * rz) >> FP_SHIFT;
+}
+
 /* Fog blends distant geometry toward the background colour so the draw
  * distance does not read as a hard edge. */
 #define FOG_R 24
@@ -183,7 +194,7 @@ int level_load(void) {
 	return 0;
 }
 
-int level_draw(const MATRIX *view, int32_t px, int32_t pz) {
+int level_draw(const MATRIX *view, const VECTOR *eye, int32_t px, int32_t pz) {
 	int i, drawn = 0;
 
 	gte_SetRotMatrix(view);
@@ -198,7 +209,7 @@ int level_draw(const MATRIX *view, int32_t px, int32_t pz) {
 		int32_t cz = ((int32_t)v0->z + v1->z + v2->z) / 3;
 		int32_t dx = cx - px, dz = cz - pz;
 		int32_t dist2 = dx * dx + dz * dz;
-		int32_t  vz, t255, shade;
+		int32_t  t255, shade;
 		POLY_GT3 *poly;
 		SVECTOR  sv0, sv1, sv2;
 		int      otz, z;
@@ -218,15 +229,36 @@ int level_draw(const MATRIX *view, int32_t px, int32_t pz) {
 		 * matrix entry is at most 4096 and a coordinate at most 8 245 in this
 		 * act, so the largest product here is 33.8 million and 32 bits hold
 		 * it with room to spare. */
-		vz = ((int32_t)view->m[2][0] * cx + (int32_t)view->m[2][1] * v0->y +
-		      (int32_t)view->m[2][2] * cz) >> FP_SHIFT;
-		vz += view->t[2];
-		if (vz < 64)
-			continue;
+		/* Every vertex has to be past the GTE's own limit, not just the
+		 * centroid: one vertex behind the eye makes the divide blow up and the
+		 * triangle smear across the frame, which is exactly what a 64 unit land
+		 * chunk at arm's length does. There is no clipper on this path, so a
+		 * triangle that straddles the limit is dropped and leaves its hole. */
+		{
+			int32_t z0 = render_z(view, eye, v0->x, v0->y, v0->z);
+			int32_t z1 = render_z(view, eye, v1->x, v1->y, v1->z);
+			int32_t z2 = render_z(view, eye, v2->x, v2->y, v2->z);
 
-		sv0.vx = v0->x; sv0.vy = v0->y; sv0.vz = v0->z; sv0.pad = 0;
-		sv1.vx = v1->x; sv1.vy = v1->y; sv1.vz = v1->z; sv1.pad = 0;
-		sv2.vx = v2->x; sv2.vy = v2->y; sv2.vz = v2->z; sv2.pad = 0;
+			if (z0 < RENDER_H / 2 || z1 < RENDER_H / 2 || z2 < RENDER_H / 2)
+				continue;
+		}
+
+		/* Act units to render space: shift to the eye, then scale (see
+		 * render.h for why the GTE needs the near field pushed out). The far
+		 * plane above has already culled to 2 000 act units, so 2 000 times
+		 * RENDER_SCALE still fits the SVECTOR's int16. */
+		sv0.vx = (int16_t)(((int32_t)v0->x - eye->vx) * RENDER_SCALE);
+		sv0.vy = (int16_t)(((int32_t)v0->y - eye->vy) * RENDER_SCALE);
+		sv0.vz = (int16_t)(((int32_t)v0->z - eye->vz) * RENDER_SCALE);
+		sv0.pad = 0;
+		sv1.vx = (int16_t)(((int32_t)v1->x - eye->vx) * RENDER_SCALE);
+		sv1.vy = (int16_t)(((int32_t)v1->y - eye->vy) * RENDER_SCALE);
+		sv1.vz = (int16_t)(((int32_t)v1->z - eye->vz) * RENDER_SCALE);
+		sv1.pad = 0;
+		sv2.vx = (int16_t)(((int32_t)v2->x - eye->vx) * RENDER_SCALE);
+		sv2.vy = (int16_t)(((int32_t)v2->y - eye->vy) * RENDER_SCALE);
+		sv2.vz = (int16_t)(((int32_t)v2->z - eye->vz) * RENDER_SCALE);
+		sv2.pad = 0;
 
 		gte_ldv3(&sv0, &sv1, &sv2);
 		gte_rtpt();

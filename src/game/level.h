@@ -15,8 +15,10 @@
  * error code which main() reports on screen. */
 int level_load(void);
 
-/* Submit the visible part of the stage. Returns triangles emitted. */
-int level_draw(const MATRIX *view, int32_t px, int32_t pz);
+/* Submit the visible part of the stage. `eye` is the camera in act units, which
+ * every vertex is shifted by and scaled from into render space (see render.h);
+ * (px, pz) are the player's, for the far plane. Returns triangles emitted. */
+int level_draw(const MATRIX *view, const VECTOR *eye, int32_t px, int32_t pz);
 
 int level_triangle_count(void);
 int level_texture_ok(void);

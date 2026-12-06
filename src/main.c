@@ -26,6 +26,7 @@
 static Player g_player;
 static Camera g_cam;
 static MATRIX g_view;
+static const VECTOR g_eye_zero = { 0, 0, 0 };
 static char   g_hud[5][64];
 static int    g_boot_error;
 
@@ -115,7 +116,10 @@ int main(void) {
 		}
 		camera_update(&g_cam, &g_player, buttons);
 
-		mtx_view(&g_view, &g_cam.pos, g_cam.yaw, g_cam.pitch);
+				/* The eye is the origin of render space: every vertex the stage and the
+		 * player submit is shifted to it and scaled, so the view matrix itself
+		 * carries no translation (see ps1/render.h). */
+		mtx_view(&g_view, &g_eye_zero, g_cam.yaw, g_cam.pitch);
 
 		render_frame_begin();
 
@@ -125,9 +129,9 @@ int main(void) {
 		 * effect on what is visible. Submitting the stage first let it fill the
 		 * arena, which silently dropped the player and overflowed the HUD. */
 		tris = 0;
-		tris += player_draw(&g_player, &g_view);
+		tris += player_draw(&g_player, &g_view, &g_cam.pos);
 		if (!g_boot_error)
-			tris += level_draw(&g_view, g_player.pos.vx, g_player.pos.vz);
+			tris += level_draw(&g_view, &g_cam.pos, g_player.pos.vx, g_player.pos.vz);
 
 		format_hud(tris);
 		draw_hud();

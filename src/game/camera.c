@@ -18,11 +18,12 @@
 
 /* Lengths are the act's own, taken from the act's camera layout rather than
  * guessed: `distance` in CAM0100S (64 byte entries, the last field) ranges 18
- * to 204, median 48, and 40.4 is by far the commonest, so 40 is what the disc
- * itself chases Sonic at -- three body lengths behind a 13 unit Sonic. The old
- * 1 000 in the 210 unit test world was 62 act units, five body lengths, and
- * read as a view of the level rather than a chase. */
-#define CAM_DISTANCE SCALED(640)
+ * to 204 with a median of 48, which is the disc's own chase distance and three
+ * and a half body lengths behind a 13 unit Sonic. The old 1 000 in the 210
+ * unit test world was 62 act units, five body lengths, and read as a view of
+ * the level rather than a chase. At 48 with the field of view the Dreamcast
+ * build uses, a body lands a quarter of the screen tall. */
+#define CAM_DISTANCE SCALED(768)
 /* The disc's collisions put the camera 15 above the point they look at, which
  * is 7.5 above the player's feet (camera_start_at_player's constant), and 15
  * over 50 back is 17 degrees of pitch -- 12 of this build's 256 to a turn. */

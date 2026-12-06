@@ -30,6 +30,7 @@
 #include "collide.h"
 #include "camera.h"
 #include "../ps1/render.h"
+#include "../ps1/render.h"
 #include "../core/fixed.h"
 
 /* Speeds are Q12: FP_ONE is one world unit per frame, i.e. 60 units/s. The
@@ -561,14 +562,15 @@ void player_update(Player *p, uint16_t buttons, int32_t cam_yaw) {
 	(void)ground_y;
 }
 
-int player_draw(const Player *p, const MATRIX *view) {
+int player_draw(const Player *p, const MATRIX *view, const VECTOR *eye) {
 	MATRIX object, mv;
 	VECTOR origin;
 	const Mesh *m;
 
-	origin.vx = p->pos.vx;
-	origin.vy = p->pos.vy;
-	origin.vz = p->pos.vz;
+	/* Into render space: shifted to the eye and scaled, like the stage. */
+	origin.vx = (p->pos.vx - eye->vx) * RENDER_SCALE;
+	origin.vy = (p->pos.vy - eye->vy) * RENDER_SCALE;
+	origin.vz = (p->pos.vz - eye->vz) * RENDER_SCALE;
 
 	/* The model faces +z and stands on y = 0, which is the same frame the
 	 * player step and the collision work in: no pivot correction needed. */
@@ -583,15 +585,16 @@ int player_draw(const Player *p, const MATRIX *view) {
 
 	mtx_object_y(&object, p->yaw, &origin);
 
-	/* Draw the 210-unit mesh at the world's scale. MATRIX is 12-bit fixed, so
-	 * dividing the rotation by WORLD_SCALE is a scale of 1/WORLD_SCALE with no
-	 * rounding that matters (0.4% at worst). */
+	/* Draw the 210-unit mesh at the world's scale, times the render scale, so
+	 * it is the same body the collision sees: 210 / WORLD_SCALE * RENDER_SCALE
+	 * render units tall. MATRIX is 12-bit fixed, so dividing the rotation by
+	 * WORLD_SCALE/RENDER_SCALE is that scale with no rounding that matters. */
 	{
 		int i, j;
 
 		for (i = 0; i < 3; i++)
 			for (j = 0; j < 3; j++)
-				object.m[i][j] = (short)(object.m[i][j] / WORLD_SCALE);
+				object.m[i][j] = (short)(object.m[i][j] / (WORLD_SCALE / RENDER_SCALE));
 	}
 
 	mtx_mul(&mv, view, &object);

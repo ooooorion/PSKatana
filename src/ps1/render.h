@@ -15,6 +15,31 @@
 #define SCREEN_XRES 320
 #define SCREEN_YRES 240
 
+/* Render space, and why the scene is drawn in it rather than in act units.
+ *
+ * The GTE's perspective divide saturates: it can turn H/SZ into at most 2, so
+ * anything nearer than H/2 is projected as if it stood at H/2 and stops growing
+ * as it comes closer. Measured on the emulator with a 26 unit pillar standing on
+ * the player -- SZ 44, H 320, so H/SZ 7.3 against a limit of 2 -- the pillar came
+ * out 49 pixels tall instead of the 189 the formula gives, and the whole near
+ * field (the player, the sand under him) was squashed to 2 pixels a unit while
+ * the far stage was projected correctly.
+ *
+ * Scaling the world up does not help: magnification is pixels per world unit,
+ * so a uniformly scaled scene keeps its proportions. What does help is moving
+ * the near field out of the saturated range, which is what drawing every vertex
+ * as (world - eye) * RENDER_SCALE does -- the eye is the origin of render
+ * space, so the player sits RENDER_SCALE times further away in units the GTE
+ * can divide, and H/RENDER_H follows it. At 4 and 288 the player's 13.1 units
+ * are 52 render units at z 176, H/SZ 1.64 (clear of the limit) and 94 pixels
+ * tall -- about a third of the screen, which is what a chase camera should give.
+ * Whole-coordinate vertices stay out of int16 overflow because the shift happens
+ * after the far plane has culled the stage to 2 000 act units. */
+#define RENDER_SCALE 8
+/* The Dreamcast build's PERSPECTIVE is NJM_DEG_ANG(70), a 70 degree view, which
+ * on a 4:3 screen is 55.6 degrees vertically -- H = 120 / tan(27.8). */
+#define RENDER_H     227
+
 /* Depth granularity. 512 buckets is enough to separate the player from the
  * terrain without spending RAM: the OT is 2 KB per buffer. */
 #define OT_LENGTH 512

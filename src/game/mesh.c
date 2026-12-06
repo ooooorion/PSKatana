@@ -12,6 +12,14 @@
 #include "../ps1/render.h"
 #include "../core/fixed.h"
 
+/* Buckets the mesh is nudged toward the viewer before it goes into the ordering
+ * table. The land is sorted as 64 unit chunks by triangle centroid, so the
+ * sand under the player's feet and the player himself land in the same bucket
+ * and, the stage being submitted after him, the sand paints over him. Eight
+ * buckets is a couple of metres at these draw distances: enough to win that
+ * tie, not enough to draw him through a hill that is really in front of him. */
+#define OT_BIAS 8
+
 int mesh_draw(const Mesh *m, const MATRIX *mv) {
 	int i, emitted = 0;
 
@@ -34,7 +42,7 @@ int mesh_draw(const Mesh *m, const MATRIX *mv) {
 		/* Depth for the ordering table. */
 		gte_avsz3();
 		gte_stotz(&otz);
-		z = otz >> 3;
+		z = (otz >> 3) - OT_BIAS;
 		z = iclamp(z, 0, OT_LENGTH - 1);
 		if (z <= 0)
 			continue;            /* behind the eye: nothing to draw */
