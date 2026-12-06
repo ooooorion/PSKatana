@@ -182,8 +182,71 @@ class Land:
         return "\n".join(lines)
 
 
+def subdivide(mesh, max_edge, passes=2):
+    """Split triangles longer than `max_edge` in four, UVs meant at the mids.
+
+    The PS1 interpolates texture coordinates linearly across a triangle -- no
+    perspective correction -- so a triangle that is large on screen visibly
+    swims, which on this beach reads as smeared bands rather than sand. Cutting
+    it in four halves the error in both directions and changes nothing else: an
+    edge's midpoint lies on the edge, and the mean of the two corners' UVs is
+    exactly where an affine map sends that point, so the texture is preserved
+    and only the perspective error shrinks. Midpoints are shared between
+    neighbouring triangles, so the vertex count grows by about one per edge
+    rather than three per triangle.
+
+    Only the drawn mesh is split; the collision stays as it was, since a
+    subdivided triangle covers the same surface to stand on.
+    """
+    if max_edge <= 0:
+        return 0
+    split = 0
+    for _ in range(max(1, passes)):
+        mids = {}
+
+        def midpoint(i, j, uv_i, uv_j):
+            key = (i, j) if i < j else (j, i)
+            if key not in mids:
+                a, b = mesh.verts[i], mesh.verts[j]
+                index = mesh.vertex((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0,
+                                    (a[2] + b[2]) / 2.0)
+                mids[key] = (index, ((uv_i[0] + uv_j[0]) // 2,
+                                     (uv_i[1] + uv_j[1]) // 2))
+            return mids[key]
+
+        out = []
+        again = 0
+        for i0, i1, i2, colour, uv, flags, page in mesh.tris:
+            edges = (_edge2(mesh, i0, i1), _edge2(mesh, i1, i2),
+                     _edge2(mesh, i2, i0))
+            if max(edges) <= max_edge * max_edge:
+                out.append((i0, i1, i2, colour, uv, flags, page))
+                continue
+            again += 1
+            split += 1
+            (m01, uv01), (m12, uv12), (m20, uv20) = (
+                midpoint(i0, i1, uv[0], uv[1]),
+                midpoint(i1, i2, uv[1], uv[2]),
+                midpoint(i2, i0, uv[2], uv[0]))
+            out.extend([
+                (i0, m01, m20, colour, (uv[0], uv01, uv20), flags, page),
+                (m01, i1, m12, colour, (uv01, uv[1], uv12), flags, page),
+                (m20, m12, i2, colour, (uv20, uv12, uv[2]), flags, page),
+                (m01, m12, m20, colour, (uv01, uv12, uv20), flags, page),
+            ])
+        mesh.tris = out
+        if not again:
+            break
+    return split
+
+
+def _edge2(mesh, i, j):
+    a, b = mesh.verts[i], mesh.verts[j]
+    return (a[0] - b[0]) ** 2 + (a[2] - b[2]) ** 2
+
+
 def convert(module, table=None, pages=None, uv_page=64, drop_alpha=128,
-            budget=None, near=None, far=None):
+            budget=None, near=None, far=None, max_edge=0):
     """Convert a module's land to a `Land`.
 
     `pages` maps a texture name to `(width, height, pixels)`, as
@@ -404,6 +467,7 @@ def _emit(module, model_address, transform, land, names, colours, widths,
             + len(triangles))
         if page != 255:
             land.page_counts[page] += len(triangles)
+
 
 
 def _quantise(point):

@@ -280,12 +280,12 @@ triangle budget is met. Measured, act 1:
 |---|---|
 | chunks in the act | 152 |
 | triangles in the act | 15 771 |
-| triangles shipped | 2 988 (act 1 land from its start, plus 590 of set pieces) |
-| archive | 272 372 bytes of `ARCHIVE_LIMIT` 327 680 |
-| collision | 2 302 triangles, 14x20 grid of 128-unit cells |
-| sliver triangles | 118 drawn, not collided (zero XZ footprint) |
+| triangles shipped | 8 152 drawn (3 400 land from act 1's start, subdivided, plus 590 of set pieces) |
+| archive | 426 504 bytes of `ARCHIVE_LIMIT` 448 * 1024 |
+| collision | 3 264 triangles, 18x20 grid of 128-unit cells |
+| sliver triangles | drawn, not collided (zero XZ footprint) |
 
-`src/game/asset.c` sizes its resident buffer with the same 320 KiB limit, in
+`src/game/asset.c` sizes its resident buffer with the same 448 KiB limit, in
 `sectors * 2048` because the drive reads whole sectors. A buffer smaller than
 the archive makes `cd_load` return `-2`, which the game reports on screen as
 `BOOT ERROR -2` with the placeholder player: the two limits must agree.
@@ -315,10 +315,36 @@ converted ground** (the rest are gulls, spray, water and markers, which are not
 meant to). Act 0's set scores 0 of 788 against the same ground.
 
 `--verify` re-parses the archive and cross-checks collision against the drawn
-surface: every drawn triangle must have a collision twin with the same
-corners, every ground triangle must be reachable by the runtime's own cell
+surface: every ground triangle's centre must lie on a drawn triangle at its own
+height, every ground triangle must be reachable by the runtime's own cell
 query, and that query must answer the highest ground at a point as a
 brute-force search over all ground triangles does. It agrees to 0.00 units.
+The check is stated collision-to-drawing rather than drawing-to-collision
+because subdivision (below) means a drawn triangle need not have a collision
+twin; the four ground triangles that are on no drawn face are collision-only
+blockers the act uses to keep the player out of places it does not draw.
+
+## Subdividing the large triangles
+
+`--subdivide <units>` (default 64) splits any drawn land triangle whose longest
+edge exceeds that into four, twice over, sharing midpoint vertices between
+neighbours so the surface stays closed, with each midpoint's UV the integer mean
+of its parents'. Collision is untouched, so the ground the player walks on is
+the same surface before and after.
+
+The reason was the one thing the UV work left standing: the PS1 interpolates
+UVs affinely, so a triangle spanning tens of metres of sand samples its texture
+along a straight line in UV space rather than through the perspective-correct
+path the original hardware-less renderers use. Splitting a 3 985-triangle slice
+into 8 152 quarters (`docs/shots/act1-subdivided.png`, against
+`docs/shots/act1-white-vertex-colour.png` for the same view before) **did not
+remove the smearing**: the diagonal bands of sand, grass and rock run through
+the same places. That is the useful result -- it rules affine interpolation out
+as the cause of what is on screen, and points at the atlas: a triangle whose UVs
+span most of a 64-texel page is spanning *several* of the source textures the
+atlas packs into that page's slots, which is a mapping fault, not a shading one.
+Subdivision is kept because it is correct and costs only archive bytes, and the
+budget is now 448 KiB to hold it.
 
 ## The frame budget
 

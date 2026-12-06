@@ -13,7 +13,7 @@
  * mesh. This must be the same number as ARCHIVE_LIMIT in tools/pkat/build.py,
  * which refuses to write a bigger archive: a smaller buffer here made cd_load
  * return -2 on an archive the build considered fine. */
-#define ARCHIVE_MAX (320 * 1024)
+#define ARCHIVE_MAX (448 * 1024)
 #define NAME_LEN    16
 
 static uint32_t g_archive[ARCHIVE_MAX / 4];

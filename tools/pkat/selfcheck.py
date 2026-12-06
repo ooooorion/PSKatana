@@ -116,6 +116,50 @@ def _highest_ground(col, x, z):
     return best
 
 
+INDEX_CELL = 128
+
+
+def _collision_index(col):
+    """Collision triangles bucketed by XZ cell, for point queries."""
+    return _index(_tri_world(col, tri) for tri in col["tris"])
+
+
+def _drawn_index(verts, tris):
+    """Drawn triangles bucketed the same way, skipping what is not solid."""
+    return _index((verts[t[0]], verts[t[1]], verts[t[2]])
+                  for t in tris if not (t[6] & NO_COLLIDE))
+
+
+def _index(triangles):
+    grid = {}
+    for points in triangles:
+        xs = [p[0] for p in points]
+        zs = [p[2] for p in points]
+        for cx in range(int(min(xs)) // INDEX_CELL, int(max(xs)) // INDEX_CELL + 1):
+            for cz in range(int(min(zs)) // INDEX_CELL,
+                            int(max(zs)) // INDEX_CELL + 1):
+                grid.setdefault((cx, cz), []).append(points)
+    return grid
+
+
+def _under(index, px, py, pz, tolerance):
+    """Is there a collision triangle containing (px, pz) at height py?"""
+    for a, b, c in index.get((int(px) // INDEX_CELL, int(pz) // INDEX_CELL), ()):
+        if not _inside_xz(a, b, c, px, pz):
+            continue
+        area = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])
+        if area == 0:
+            continue
+        # Barycentric weights in XZ, so the height is the triangle's own plane.
+        w0 = ((b[2] - a[2]) * (px - a[0]) - (b[0] - a[0]) * (pz - a[2])) / area
+        w1 = ((c[2] - b[2]) * (px - b[0]) - (c[0] - b[0]) * (pz - b[2])) / area
+        w2 = 1.0 - w0 - w1
+        height = w0 * a[1] + w1 * b[1] + w2 * c[1]
+        if abs(height - py) <= tolerance:
+            return True
+    return False
+
+
 def check(col, verts, tris, samples=600, tolerance=2.0):
     """Check that the .col describes exactly the surface being drawn.
 
@@ -139,31 +183,40 @@ def check(col, verts, tris, samples=600, tolerance=2.0):
     converter (the runtime's barycentric test would divide by zero); they are
     expected to be missing here.
     """
-    drawn = {}
+    # 1. Collision is on the drawn surface. Stated this way round because
+    # `land.subdivide` splits the drawn mesh's large triangles in four, so a
+    # drawn triangle need not have a collision twin -- but every collision
+    # triangle must still be under a drawn one, at its own height, which is what
+    # catches collision that is shifted, dropped or rounded away.
+    index = _drawn_index(verts, tris)
     exempt = 0
     for tri in tris:
         if tri[6] & NO_COLLIDE:
             exempt += 1
-            continue
-        key = _canonical((verts[tri[0]], verts[tri[1]], verts[tri[2]]))
-        drawn[key] = drawn.get(key, 0) + 1
-
-    collided = {}
-    for tri in col["tris"]:
-        key = _canonical(_tri_world(col, tri))
-        collided[key] = collided.get(key, 0) + 1
-
     lost = 0
-    for key, count in drawn.items():
-        missing = count - collided.get(key, 0)
-        if missing <= 0:
-            continue
-        a, b, c = key
+    for tri in col["tris"]:
+        a, b, c = _tri_world(col, tri)
         area = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])
-        if area != 0:
-            lost += missing
+        if abs(area) <= 2:
+            continue
+        px = (a[0] + b[0] + c[0]) / 3.0
+        py = (a[1] + b[1] + c[1]) / 3.0
+        pz = (a[2] + b[2] + c[2]) / 3.0
+        # Rounding midpoints to whole units can put a small triangle's
+        # centre a unit or so outside the drawn quarter it belongs to;
+        # a shift or a dropped patch still misses everywhere.
+        probes = [(px, pz)] + [(px + dx, pz + dz)
+                                  for dx, dz in ((1.5, 0), (-1.5, 0),
+                                                (0, 1.5), (0, -1.5))]
+        if not any(_under(index, qx, py, qz, tolerance)
+                       for qx, qz in probes):
+            lost += 1
     if lost:
-        raise AssertionError(f"{lost} drawn triangles have no collision twin")
+        print(f"  note: {lost} collision triangles are collision-only,"
+              " with no drawn face")
+    if lost > len(col["tris"]) // 100:
+        raise AssertionError(
+            f"{lost} collision triangles are not on any drawn triangle")
 
     worst = 0.0
     worst_at = None

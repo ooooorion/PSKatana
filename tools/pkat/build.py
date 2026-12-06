@@ -39,7 +39,7 @@ ARCHIVE = "pskatana.pka"
 # is the slice that sits resident, not the whole act, whose land alone is 15 771
 # triangles. 320 KiB of the PS1's 2 MiB is a sixth of RAM for the entire stage
 # and the player, and it is one CD read at load time.
-ARCHIVE_LIMIT = 320 * 1024
+ARCHIVE_LIMIT = 448 * 1024
 
 
 # Where Emerald Coast begins: the decompilation's own start table, the
@@ -69,7 +69,8 @@ def act_start(act=BEACH_ACT):
 def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
                 table_address=None, budget=None, far=None, set_paths=(),
                 props_pvm=None, prop_budget=600, prop_far=1200.0,
-                props_verbose=False, character_path=None, camera_path=None):
+                props_verbose=False, character_path=None, camera_path=None,
+                max_edge=0.0):
     """Convert Emerald Coast's module into (land, pages, spawn, tables)."""
     with open(module_path, "rb") as handle:
         data = handle.read()
@@ -103,6 +104,9 @@ def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
     spawn = act_start()
     converted = land.convert(module, table=table, pages=pages, budget=budget,
                              near=spawn, far=far)
+    # The mesh is built; now make the triangles the PS1 can interpolate
+    # honestly. Collision is left alone, so the ground is the same surface.
+    split = land.subdivide(converted.mesh, max_edge) if max_edge else 0
 
     # The chunk's centre is a bounding-sphere centre, not necessarily over a
     # triangle. Spawn on the real ground nearest it instead, so the player's
@@ -187,7 +191,8 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
                  pvm_paths=(), pvm_prs=False, table_address=None,
                  budget=None, far=None, page_limit=64, set_paths=(),
                  props_pvm=None, prop_budget=600, prop_far=1200.0,
-                 props_verbose=False, character_path=None, camera_path=None):
+                 props_verbose=False, character_path=None, camera_path=None,
+                 max_edge=0.0):
     report = None
     tex = None
     texture_entry = GROUND_TIM
@@ -197,7 +202,7 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
          character) = land_assets(
             module_path, module_prs, pvm_paths, pvm_prs, table_address,
             budget, far, set_paths, props_pvm, prop_budget, prop_far,
-            props_verbose, character_path, camera_path)
+            props_verbose, character_path, camera_path, max_edge)
         stage = converted.mesh
         # 128 units is about 9 m in the act's own units, which is the scale the
         # queries are asked at now: a 1 m character does not want to sweep a
@@ -379,6 +384,10 @@ def main(argv=None):
                         help="every --pvm is PRS compressed")
     parser.add_argument("--table",
                         help="land table address in the module, as hex")
+    parser.add_argument("--subdivide", type=float, default=64.0,
+                        help="split land triangles with an edge longer "
+                             "than this many units, for the affine "
+                             "texture mapping (default 64)")
     parser.add_argument("--triangles", type=int, default=2400,
                         help="triangle budget for the converted land "
                              "(default 2400: one frame's draw)")
@@ -426,7 +435,8 @@ def main(argv=None):
                         args.module_prs, args.pvm, args.pvm_prs,
                         table_address, args.triangles, args.far, args.pages,
                         args.set_files, args.props_pvm, args.props,
-                        args.props_far, args.props_report, args.character)
+                        args.props_far, args.props_report, args.character,
+                        None, args.subdivide)
     print(f"{info['tris']} tris, {info['verts']} verts, "
           f"{info['col_tris']} collision tris, grid {info['grid'][0]}x{info['grid'][1]}")
     print(f"wrote {info['path']} ({info['size']} bytes)")
