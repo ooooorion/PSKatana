@@ -91,12 +91,15 @@ static int level_textures(void) {
 
 	ptx = (const uint8_t *)asset_get("LAND.PTX", &size);
 	if (ptx && size > 8 && ptx[0] == 'P' && ptx[1] == 'T' && ptx[2] == 'X' &&
-	    ptx[3] == '1') {
+	    ptx[3] == '2') {
 		const uint8_t *base;
 		int            count = ptx[4] | (ptx[5] << 8);
+		int            repeat = ptx[6] | (ptx[7] << 8);
 
 		if (count <= 0 || count > MAX_PAGES)
 			return -1;
+		if (repeat < 1 || repeat > 4)
+			repeat = 1;
 		if (8 + count * (int)sizeof(PtxPage) > size)
 			return -1;
 
@@ -104,17 +107,28 @@ static int level_textures(void) {
 		for (i = 0; i < count; i++) {
 			const PtxPage *page = (const PtxPage *)(ptx + 8) + i;
 			RECT           rect, crect;
+			int            tx, ty;
 
 			if ((const uint8_t *)page + sizeof(PtxPage) > base)
 				return -1;
 			if ((uint32_t)(base - ptx) + page->data + (uint32_t)page->w * page->h / 2 > (uint32_t)size)
 				return -1;
+			if ((int)page->vy + repeat * (int)page->h > 512)
+				return -1;
 
 			setRECT(&crect, page->cx, page->cy, 16, 1);
 			LoadImage(&crect, (uint32_t *)(base + page->clut));
-			/* Image width is in VRAM halfwords: four 4-bit texels share one. */
-			setRECT(&rect, page->vx, page->vy, page->w / 4, page->h);
-			LoadImage(&rect, (uint32_t *)(base + page->data));
+			/* The archive holds one tile; the page repeats it `repeat` times
+			 * both ways so a polygon's 8-bit u,v can address several repeats
+			 * of the texture (see tools/pkat/atlas.py). Image width is in VRAM
+			 * halfwords: four 4-bit texels share one. */
+			for (ty = 0; ty < repeat; ty++) {
+				for (tx = 0; tx < repeat; tx++) {
+					setRECT(&rect, page->vx + tx * (page->w / 4),
+					        page->vy + ty * page->h, page->w / 4, page->h);
+					LoadImage(&rect, (uint32_t *)(base + page->data));
+				}
+			}
 
 			g_page_tpage[i] = getTPage(0, 1, page->vx, page->vy);
 			g_page_clut[i] = getClut(page->cx, page->cy);

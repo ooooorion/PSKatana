@@ -8,47 +8,63 @@ only real constraints are VRAM and the archive budget, and both are cheap at
 
 Layout (`.ptx`):
 
-    u32 magic 'PTX1'
+    u32 magic 'PTX2'
     u16 page_count
-    u16 reserved
+    u16 repeat          how many times each page repeats its tile, each way
     per page, 20 bytes:
         u16 vx, vy          VRAM position of the page, in halfwords and lines
         u16 cx, cy          VRAM position of its 16 entry CLUT
-        u16 w, h            size in texels (64 x 64)
+        u16 w, h            size of the page's *tile* in texels (64 x 64)
         u32 data_off        bytes from the end of the directory to the texels
         u32 clut_off        bytes from the end of the directory to the CLUT
 
 VRAM plan. Two 320x240 framebuffers cover x 0..319 for the whole height, so
-pages start at x 320. A 4-bit page is 16 halfwords wide but the GPU addresses
-it through a 64 halfword window (u 0..255, four texels a halfword), so each page
-gets its own window at a multiple of 64: 10 per row, 8 rows, 80 pages, and u
-starts at 0 for every one of them. The row stops at x 944 because the debug
-font is uploaded to (960, 0) by FntLoad and is 256 lines tall; an 11th window
-put the stage's art on top of the HUD's glyphs. CLUTs go in the strip below the
-framebuffers, 16 entries at a time.
+pages start at x 320. A 4-bit tile is 16 halfwords wide but the GPU addresses a
+page through a 64 halfword window, so each page gets its own window at a
+multiple of 64 halfwords: 10 per row. A page is `repeat` tiles tall, which is
+2 here, so there are four page rows and 40 slots. The row stops at x 944
+because the debug font is uploaded to (960, 0) by FntLoad and is 256 lines
+tall; an 11th window put the stage's art on top of the HUD's glyphs.
 
-Keeping the pages sparse is deliberate. Several pages could share a window with
-u offset by 64 per page, which would fit four times as many, but then every UV
-carries an offset the converter has to add and a mistake in it reads a
-neighbouring texture. 80 slots is more than the stage uses.
+A page's art is 128 texels wide, which is half of its 256 texel window, so its
+CLUT goes in the half of the window it does not use: 16 entries at a multiple
+of 16 halfwords, on the page's first line. Nothing else lives there, and it
+leaves the strip below the framebuffers alone.
+
+Why a page repeats its tile. Ninja stores a triangle's UVs as texel coordinates
+into a *repeating* texture -- u runs to the thousands on this beach -- while a
+PS1 polygon carries 8-bit u,v and interpolates them once, across the triangle.
+One 64 texel tile per page therefore shows exactly one tile per triangle, and a
+triangle that straddles the tile's edge has corners on opposite sides of it:
+the interpolation runs backwards through the texture, which is what drew the
+beach as diagonal bands.
+
+The GPU can tpage only at y 0 or 256, so a page cannot simply own a 256 line
+block of one texture; and a texture window, which would let one tile repeat in
+hardware, is global state that every polygon in the frame would have to be
+sequenced around. Replicating the tile 2x2 in VRAM as it is uploaded has
+neither problem: the archive still holds one 2 KB copy, the loader writes it
+four times, and u,v 0..127 address two whole repeats with no extra state. The
+cost is 8 KB of VRAM a page instead of 2, which 40 pages fit easily.
 """
 
 import struct
 
 from . import tim
 
-PTX_MAGIC = b"PTX1"
-PAGE = 64
+PTX_MAGIC = b"PTX2"
+PAGE = 64                          # texel size of one tile
+REPEAT = 2                         # tiles per page, each way
+BLOCK = PAGE * REPEAT              # texels a page addresses, u,v 0..BLOCK-1
 
-PAGE_X0 = 320                     # right of both framebuffers
-PAGE_WINDOW = 64                  # halfwords per tpage window
-FONT_X0 = 960                     # FntLoad(960, 0): the debug font's page
+PAGE_X0 = 320                      # right of both framebuffers
+PAGE_WINDOW = 64                   # halfwords per tpage window
+FONT_X0 = 960                      # FntLoad(960, 0): the debug font's page
 PER_ROW = (FONT_X0 - PAGE_X0) // PAGE_WINDOW   # 10, ending at x 944
-ROWS = 512 // PAGE       # 8
-SLOTS = PER_ROW * ROWS    # 80
+ROWS = 512 // BLOCK                # 4
+SLOTS = PER_ROW * ROWS             # 40
 
-CLUT_Y0 = 480                     # free strip below the framebuffers
-CLUTS_PER_ROW = 1024 // 16        # 64
+CLUT_GAP = BLOCK // 4              # halfwords the page's art leaves free
 
 HEADER = 8
 DIRECTORY = 20
@@ -59,12 +75,27 @@ def slot(index):
     if index >= SLOTS:
         raise ValueError(f"page {index} is past the {SLOTS} slots VRAM has")
     return (PAGE_X0 + (index % PER_ROW) * PAGE_WINDOW,
-            (index // PER_ROW) * PAGE)
+            (index // PER_ROW) * BLOCK)
+
+
+def v_offset(index):
+    """The lines a page's own row adds to its v, given the tpage's y base.
+
+    `getTPage` can only put a page at y 0 or 256, so a page in a lower row has
+    to carry the offset in its own v coordinates; the loader and `write_gmd`
+    apply it so every UV still starts at 0 for the artist's art.
+    """
+    return slot(index)[1] & 0xFF
 
 
 def clut_slot(index):
-    """VRAM position of page `index`'s CLUT: 16 entries, 16 aligned."""
-    return ((index % CLUTS_PER_ROW) * 16, CLUT_Y0 + index // CLUTS_PER_ROW)
+    """VRAM position of page `index`'s CLUT: 16 entries, 16 aligned.
+
+    It sits beside the page's own art, in the unused half of its window, so a
+    page's palette travels with it and no strip of VRAM has to be reserved.
+    """
+    vx, vy = slot(index)
+    return (vx + CLUT_GAP, vy)
 
 
 def choose(land, limit):
@@ -92,7 +123,7 @@ def build(pages, land, limit=32, size=PAGE, extras=()):
     if not usable:
         raise ValueError("no texture page for any of the land's materials")
 
-    kept = usable[:limit]
+    kept = usable[:min(limit, SLOTS)]
     remap = {old: new for new, (old, _count) in enumerate(kept)}
     fallback = kept[0][1]
 
@@ -116,6 +147,11 @@ def build(pages, land, limit=32, size=PAGE, extras=()):
         directory += struct.pack("<HHHHHHII", vx, vy, cx, cy, size, size,
                                  data_off, clut_off)
 
+    # What each page can address: u,v 0..BLOCK-1, with the page's row already
+    # taken off v. The converter fits every triangle's texel UVs to this.
+    land.page_slots = [(BLOCK - 1, BLOCK - 1, v_offset(new))
+                       for new in range(len(kept))]
+
     dropped = 0
     shared = remap.get(fallback, 0)
     for target_mesh in [land.mesh, *extras]:
@@ -128,12 +164,14 @@ def build(pages, land, limit=32, size=PAGE, extras=()):
 
     out = bytearray()
     out += PTX_MAGIC
-    out += struct.pack("<HH", len(kept), 0)
+    out += struct.pack("<HH", len(kept), REPEAT)
     out += directory
     out += body
 
     lines = [f"textures: {len(kept)} of {len(land.page_names)} pages kept, "
-             f"{len(out)} bytes, {dropped} triangles on the shared page"]
+             f"{len(out)} bytes, {dropped} triangles on the shared page",
+             f"  pages are {REPEAT}x{REPEAT} tiles of {size}, so u,v reach "
+             f"{BLOCK}"]
     for (old, count) in kept[:6]:
         lines.append(f"  {land.page_names[old]:14s} {count:5d} triangles")
     return bytes(out), lines
@@ -143,9 +181,11 @@ def read_ptx(data):
     """Parse a .ptx back, for the build's verification step."""
     if data[:4] != PTX_MAGIC:
         raise ValueError("bad PTX magic")
-    count, _reserved = struct.unpack("<HH", data[4:8])
+    count, repeat = struct.unpack("<HH", data[4:8])
     if count == 0 or count > SLOTS:
         raise ValueError(f"{count} pages is not a page count")
+    if repeat < 1 or repeat > 4:
+        raise ValueError(f"{repeat} tiles a page is not a page layout")
     base = HEADER + DIRECTORY * count
     pages = []
     for i in range(count):
@@ -154,12 +194,16 @@ def read_ptx(data):
             "<HHHHHHII", data[at:at + DIRECTORY])
         if vx % PAGE_WINDOW:
             raise ValueError(f"page {i} starts mid-window at x {vx}")
+        if vy % (height * repeat):
+            raise ValueError(f"page {i} starts between page rows at y {vy}")
         if cx % 16:
             raise ValueError(f"page {i}'s CLUT starts mid-entry at x {cx}")
+        if vy + height * repeat > 512:
+            raise ValueError(f"page {i} runs past the bottom of VRAM")
         for offset, length, what in ((data_off, width * height // 2, "texels"),
                                      (clut_off, 32, "clut")):
             if base + offset + length > len(data):
                 raise ValueError(f"page {i}'s {what} run past the file")
         pages.append({"vram": (vx, vy), "clut": (cx, cy),
-                      "size": (width, height)})
+                      "size": (width, height), "repeat": repeat})
     return pages

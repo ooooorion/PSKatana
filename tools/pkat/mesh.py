@@ -67,7 +67,14 @@ class Mesh:
         return len(self.tris)
 
 
-def write_gmd(mesh):
+def write_gmd(mesh, page_slots=None):
+    """Write a mesh; `page_slots` adds each page's VRAM row to the v of its UVs.
+
+    A 4-bit page can start only at y 0 or 256, so a page in a lower VRAM row
+    carries the rest of its row in v (see `tools/pkat/atlas.py`). Every mesh
+    drawn through the stage's .ptx gets that offset here, in one place, so the
+    converter never has to know where its page ended up.
+    """
     out = bytearray()
     out += GMD_MAGIC
     out += struct.pack("<II", len(mesh.verts), len(mesh.tris))
@@ -77,13 +84,16 @@ def write_gmd(mesh):
 
     for i0, i1, i2, colour, uv, flags, page in mesh.tris:
         r, g, b = colour
+        v0 = 0
+        if page_slots and 0 <= page < len(page_slots):
+            v0 = page_slots[page][2]
         out += struct.pack(
             "<3H10BHH",
             i0, i1, i2,
             r & 0xFF, g & 0xFF, b & 0xFF, flags,
-            uv[0][0] & 0xFF, uv[0][1] & 0xFF,
-            uv[1][0] & 0xFF, uv[1][1] & 0xFF,
-            uv[2][0] & 0xFF, uv[2][1] & 0xFF,
+            uv[0][0] & 0xFF, (uv[0][1] + v0) & 0xFF,
+            uv[1][0] & 0xFF, (uv[1][1] + v0) & 0xFF,
+            uv[2][0] & 0xFF, (uv[2][1] + v0) & 0xFF,
             page & 0xFFFF,
             0,
         )

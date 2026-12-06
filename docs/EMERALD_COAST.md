@@ -267,8 +267,11 @@ What is still missing from the controller, in the order it matters:
 
 ## What the converter produces today
 
-Textures: 37 pages of 64x64 4-bit. Geometry: 20-byte triangles (positions,
-colour, six UV bytes, a page index and padding) so each face names its page.
+Textures: 37 pages, each a 64x64 4-bit tile that the loader repeats 2x2 in
+VRAM, so a page is addressed with u,v 0..127 and can show two whole repeats of
+its texture (8 KB of VRAM a page; the archive still holds one 2 KB copy).
+Geometry: 20-byte triangles (positions, colour, six UV bytes, a page index and
+padding) so each face names its page.
 
 `tools/pkat/build.py --module ... --pvm ...` walks act 1's land table (152
 chunks at `0x0C9DEB60`), converts each chunk's object graph with its transforms
@@ -335,16 +338,60 @@ the same surface before and after.
 The reason was the one thing the UV work left standing: the PS1 interpolates
 UVs affinely, so a triangle spanning tens of metres of sand samples its texture
 along a straight line in UV space rather than through the perspective-correct
-path the original hardware-less renderers use. Splitting a 3 985-triangle slice
-into 8 152 quarters (`docs/shots/act1-subdivided.png`, against
+path the original renderers use. Splitting a 3 985-triangle slice into 8 152
+quarters (`docs/shots/act1-subdivided.png`, against
 `docs/shots/act1-white-vertex-colour.png` for the same view before) **did not
-remove the smearing**: the diagonal bands of sand, grass and rock run through
-the same places. That is the useful result -- it rules affine interpolation out
-as the cause of what is on screen, and points at the atlas: a triangle whose UVs
-span most of a 64-texel page is spanning *several* of the source textures the
-atlas packs into that page's slots, which is a mapping fault, not a shading one.
+remove the smearing**, which ruled affine interpolation out as the cause.
 Subdivision is kept because it is correct and costs only archive bytes, and the
 budget is now 448 KiB to hold it.
+
+## Texture tiling
+
+Ninja's UVs are *texel* coordinates into a texture that repeats, and they are
+signed: `STG01.PRS`'s `vertuv` pairs run u into the thousands and v below zero,
+which `tools/dcst/module.py` was reading unsigned, turning every negative v into
+65 000 texels of error. On the shipped slice the median triangle covers 1.5
+texture widths, 76% cover four or fewer, and the tail reaches 388 (p99): the
+beach is mostly fine-grained sand applied many times over.
+
+The converter used to wrap each corner into the 64-texel page on its own
+(`u % width`). That throws the repeat count away, and a triangle whose corners
+land in different tiles then has its UVs interpolate *backwards* through the
+texture between them -- which is exactly what the diagonal bands were. The
+corners were never spanning atlas slots (they were all 0..63, and each page owns
+its own `tpage` window), so there was no slot offset to apply or to miss.
+
+Two changes fix it:
+
+* **The tiling travels with the triangle.** UVs stay in the module's own texels
+  through conversion and subdivision (a split's midpoint is the mean of its
+  parents' texel coordinates, which is exact), and are resolved only once
+  `atlas.build` has placed the pages. `land.fit_uvs` then scales each triangle
+  to its page, shifts it by whole tiles so it keeps its place in the pattern
+  (so neighbouring pieces of one patch still line up), and divides it by a
+  whole factor only when it covers more than the page can address. 3 163 of the
+  8 152 triangles keep their tiling exactly; the rest draw it coarser, but
+  continuously, instead of folding it back on itself.
+* **A page repeats its tile.** One 64-texel tile per page can show exactly one
+  tile per triangle, and the GPU's other two ways of repeating are closed off:
+  a 4-bit `tpage` can only start at y 0 or 256, so a page cannot own a 256-line
+  block of one texture, and a texture window would be global state that every
+  polygon in the frame would have to be sequenced around. So the loader writes
+  the archive's single tile four times (2x2) as it uploads, giving u,v 0..127
+  with no extra render state. The tile's CLUT goes in the unused half of the
+  page's own 64-halfword window.
+
+That last point was also a bug on its own: the old layout put pages every 64
+lines, and `getTPage` can only express a y base of 0 or 256, so the 27 pages
+below the first row sampled whatever VRAM held at lines 0..63 instead of their
+own art. Each page's row now travels in its v coordinates (`mesh.write_gmd`
+adds it, `atlas.v_offset` gives it), and `--verify` checks every UV corner
+against its page's 128-texel block so a corner that would read a neighbour
+fails the build.
+
+`docs/shots/act1-tiled.png` is the same view as the subdivided shot: the
+diagonal bands are gone and the ground reads as grain at a consistent scale,
+with 2 663 of 8 152 triangles in frame at 15 fps, unchanged from before the fix.
 
 ## The frame budget
 

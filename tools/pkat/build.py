@@ -102,11 +102,11 @@ def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
     # from it and the origin shift puts that point at the world origin, which
     # is where the player spawns.
     spawn = act_start()
+    # `convert` splits the mesh for the affine texture mapping; the texel UVs
+    # stay unresolved until the atlas has placed the pages (see `build_assets`).
+    # Collision is left alone, so the ground is the same surface either way.
     converted = land.convert(module, table=table, pages=pages, budget=budget,
-                             near=spawn, far=far)
-    # The mesh is built; now make the triangles the PS1 can interpolate
-    # honestly. Collision is left alone, so the ground is the same surface.
-    split = land.subdivide(converted.mesh, max_edge) if max_edge else 0
+                             near=spawn, far=far, max_edge=max_edge)
 
     # The chunk's centre is a bounding-sphere centre, not necessarily over a
     # triangle. Spawn on the real ground nearest it instead, so the player's
@@ -212,6 +212,9 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
         tim_bytes, page_lines = atlas.build(
             pages, converted, limit=page_limit,
             extras=[model for _name, model in character])
+        # The atlas has placed every page, so now the UVs can be resolved:
+        # the converter kept them in the texture's own texels for exactly this.
+        land.fit_uvs(converted)
         report = (converted.report() + props_report
                   + "\n  " + "\n  ".join(page_lines)
                   + f"\n  land tables in the module: {candidates}"
@@ -243,13 +246,14 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
     elif tex is not None:
         tim_bytes = tim.build_4bit_tim(tex, tim.PAGE_SIZE, tim.PAGE_SIZE)
 
+    slots = getattr(converted, "page_slots", None) if module_path else None
     entries = [
-        (STAGE_MESH, mesh.write_gmd(stage)),
+        (STAGE_MESH, mesh.write_gmd(stage, slots)),
         (STAGE_COL, collision.write_col(world)),
         (texture_entry, tim_bytes),
     ]
     for name, model in character:
-        entries.append((name, mesh.write_gmd(model)))
+        entries.append((name, mesh.write_gmd(model, slots)))
     if report:
         print(report)
     archive = pack.write_pka(entries)
@@ -302,6 +306,18 @@ def verify(path):
         # reads whatever VRAM happens to be at that index.
         stray = sum(1 for tri in tris if tri[13] >= len(pages))
         assert stray == 0, f"{stray} triangles name a page that is not in the file"
+        # And every UV corner has to land inside its own page's block: u
+        # within the block's width, v within it once the page's VRAM row is
+        # taken off. A corner past either samples a neighbouring page or
+        # whatever else happens to be in VRAM there.
+        block = pages[0]["repeat"] * pages[0]["size"][0]
+        outside = 0
+        for tri in tris:
+            row = pages[tri[13]]["vram"][1] & 0xFF
+            for k in range(3):
+                if tri[7 + k * 2] >= block or (tri[8 + k * 2] - row) & 0xFF >= block:
+                    outside += 1
+        assert outside == 0, f"{outside} UV corners fall outside their page"
     else:
         summary = tim.read_tim_summary(entries[GROUND_TIM])
         blocks = summary["blocks"]

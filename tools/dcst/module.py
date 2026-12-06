@@ -201,9 +201,14 @@ class Module:
         return (self.f32(at), self.f32(at + 4), self.f32(at + 8))
 
     def uv(self, addr, index):
-        """A texel coordinate pair: u in the low half, v in the high."""
-        value = self.u32(addr + index * 4)
-        return (value & 0xFFFF, value >> 16)
+        """A texel coordinate pair: u in the low half, v in the high.
+
+        Both are signed: the module's UVs are texel coordinates into a
+        repeating texture, so v runs below zero as often as not and u runs into
+        the thousands. Reading them unsigned turned every negative v into
+        65 000 texels of error.
+        """
+        return struct.unpack_from("<hh", self.data, self._at(addr + index * 4, 4))
 
     # -- the land ------------------------------------------------------
 

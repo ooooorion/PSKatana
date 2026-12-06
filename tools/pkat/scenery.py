@@ -37,7 +37,7 @@ holds, page by page.
 import struct
 
 from . import collision, mesh
-from .land import IDENTITY, _apply, _matrix, _mul, _uv
+from .land import IDENTITY, _apply, _matrix, _mul
 
 KIND_SIZE = 20
 TEXNAME_SIZE = 12
@@ -637,9 +637,13 @@ def _place(module, kind, entry, stage, pages, props, page_width):
         name = ""
         if 0 <= texture < len(kind.names):
             name = kind.names[texture]
-        width = (pages.get(name) or (page_width,))[0] if pages else page_width
-        page = stage.page_index(name) if name in (pages or {}) else 255
-        corner_uv = tuple(_uv(u, v, width, page_width) for u, v in uv)
+        size = ((pages.get(name) or (page_width, page_width))[:2]
+                if pages else (page_width, page_width))
+        page = stage.page_index(name, size) if name in (pages or {}) else 255
+        # Left in the texture's own texels: `land.fit_uvs` resolves them
+        # against the page the atlas gives this texture, exactly as it does
+        # the land's own triangles.
+        corner_uv = tuple(uv)
 
         for p in points:
             stage.mesh.vertex(p[0], p[1], p[2])

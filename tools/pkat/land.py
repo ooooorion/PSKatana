@@ -151,15 +151,20 @@ class Land:
         self.texture_usage = {}  # name -> triangles
         self.page_names = []     # texture name per page index
         self.page_counts = []    # triangles per page index
+        self.page_sizes = []     # (width, height) of each page's source art
+        self.uv_exact = 0        # triangles that keep their tiling exactly
+        self.uv_scaled = 0       # triangles drawn at a lower repeat
+        self.uv_worst = 1        # the largest such reduction
         self.bounds = None
 
-    def page_index(self, name):
+    def page_index(self, name, size=(128, 128)):
         """The page this texture draws with, adding it if it is new."""
         try:
             return self.page_names.index(name)
         except ValueError:
             self.page_names.append(name)
             self.page_counts.append(0)
+            self.page_sizes.append(size)
             return len(self.page_names) - 1
 
     def report(self):
@@ -179,6 +184,11 @@ class Land:
                          + ", ".join(f"{name} {count}" for name, count in top))
         if self.page_names:
             lines.append(f"  {len(self.page_names)} texture pages")
+        if self.uv_exact or self.uv_scaled:
+            lines.append(
+                f"  tiling: {self.uv_exact} triangles keep it exactly, "
+                f"{self.uv_scaled} draw it coarser (up to 1/{self.uv_worst} "
+                f"of its repeat)")
         return "\n".join(lines)
 
 
@@ -245,7 +255,7 @@ def _edge2(mesh, i, j):
     return (a[0] - b[0]) ** 2 + (a[2] - b[2]) ** 2
 
 
-def convert(module, table=None, pages=None, uv_page=64, drop_alpha=128,
+def convert(module, table=None, pages=None, drop_alpha=128,
             budget=None, near=None, far=None, max_edge=0):
     """Convert a module's land to a `Land`.
 
@@ -263,7 +273,7 @@ def convert(module, table=None, pages=None, uv_page=64, drop_alpha=128,
         table = module.find_land_table()
     names = texture_names(module, table)
     colours = {}
-    widths = {}
+    sizes = {}
     if pages:
         for name, page in pages.items():
             if page:
@@ -276,7 +286,7 @@ def convert(module, table=None, pages=None, uv_page=64, drop_alpha=128,
                 # pages arrived, because it multiplied the art by a washed-out
                 # version of itself.
                 colours[name] = (255, 255, 255)
-                widths[name] = page[0]
+                sizes[name] = (page[0], page[1])
 
     chunks = []
     for index in range(table.count):
@@ -299,7 +309,7 @@ def convert(module, table=None, pages=None, uv_page=64, drop_alpha=128,
             transform = _mul(parent, _matrix(node))
             if node.model:
                 _emit(module, node.model, transform, part, names, colours,
-                      widths, uv_page, drop_alpha)
+                      sizes, drop_alpha)
             # A child hangs off this node's transform; a sibling shares the
             # parent's.
             if node.child:
@@ -330,6 +340,12 @@ def convert(module, table=None, pages=None, uv_page=64, drop_alpha=128,
         _merge(land, part)
 
     _merge_pages(land)
+    # The mesh is built; now make the triangles the PS1 can interpolate
+    # honestly. The UVs stay in the texture's own texels until the atlas has
+    # chosen the pages, since a split's midpoint is only the right texel
+    # coordinate while nothing has been rescaled (`fit_uvs` does that last).
+    if max_edge:
+        subdivide(land.mesh, max_edge)
     land.bounds = land.mesh.bounds() if land.mesh.verts else ((0, 0, 0), (0, 0, 0))
     return land
 
@@ -342,13 +358,15 @@ def _merge_pages(land):
     dozen VRAM slots and the atlas would upload the same 2 KB a dozen times.
     """
     index = {}
-    names, counts = [], []
+    names, counts, sizes = [], [], []
     remap = []
     for i, name in enumerate(land.page_names):
         if name not in index:
             index[name] = len(names)
             names.append(name)
             counts.append(0)
+            sizes.append(land.page_sizes[i] if i < len(land.page_sizes)
+                         else (128, 128))
         counts[index[name]] += land.page_counts[i]
         remap.append(index[name])
 
@@ -357,6 +375,7 @@ def _merge_pages(land):
         land.mesh.tris[i] = tri[:6] + ((remap[page] if page < len(remap) else 255),)
     land.page_names = names
     land.page_counts = counts
+    land.page_sizes = sizes
 
 
 def _distance(centre, origin):
@@ -372,6 +391,7 @@ def _merge(target, part):
     page_base = len(target.page_names)
     target.page_names.extend(part.page_names)
     target.page_counts.extend(part.page_counts)
+    target.page_sizes.extend(part.page_sizes)
     for i0, i1, i2, colour, uv, flags, page in part.mesh.tris:
         target.mesh.tri(i0 + offset, i1 + offset, i2 + offset, colour, uv,
                         flags, page + page_base)
@@ -386,8 +406,8 @@ def _merge(target, part):
         target.texture_usage[name] = target.texture_usage.get(name, 0) + count
 
 
-def _emit(module, model_address, transform, land, names, colours, widths,
-          uv_page, drop_alpha):
+def _emit(module, model_address, transform, land, names, colours, sizes,
+          drop_alpha):
     model = module.model(model_address)
     if not model.points or not model.meshsets or model.nb_point > 65535:
         return
@@ -419,8 +439,8 @@ def _emit(module, model_address, transform, land, names, colours, widths,
         # material's own shade: that is what a fogged, untextured fallback
         # needs, and textured primitives ignore it anyway.
         colour = _diffuse(material)
-        width = widths.get(name, 128)
-        page = land.page_index(name) if name in colours else 255
+        page = (land.page_index(name, sizes.get(name, (128, 128)))
+                if name in colours else 255)
         flags = mesh.TRI_FLAGS_DOUBLE_SIDED
 
         triangles = []
@@ -443,13 +463,11 @@ def _emit(module, model_address, transform, land, names, colours, widths,
             if max(tri) >= model.nb_point:
                 land.dropped += 1
                 continue
-            uv = []
-            for index in tri:
-                if meshset.vertuv:
-                    u, v = module.uv(meshset.vertuv, index)
-                    uv.append(_uv(u, v, width, uv_page))
-                else:
-                    uv.append((0, 0))
+            # Kept as the module's own signed texel coordinates: they are
+            # what the tiling means, and fit_uvs turns them into page texels
+            # once the geometry has stopped changing.
+            uv = [module.uv(meshset.vertuv, index) if meshset.vertuv
+                  else (0, 0) for index in tri]
             land.mesh.tri(base + tri[0], base + tri[1], base + tri[2],
                           colour, tuple(uv), flags, page)
             world = tuple(_quantise(points[i]) for i in tri)
@@ -496,27 +514,81 @@ def _diffuse(material):
     return (r, g, b)
 
 
-def _uv(u, v, source_width, page_width):
-    """A DC texel coordinate as the PS1's u, v for a 4-bit page.
+def fit_uvs(land, tile=64):
+    """Bring each triangle's texel UVs into its page, keeping the tiling.
 
-    The source UVs tile: `m128_sand` repeats every 128 texels and the land's
-    patches run u well past that, so the wrap is applied in the source's own
-    terms and then scaled to the page -- getting the order wrong makes every
-    patch take the texture's corner instead of its body.
+    The module's UVs are texel coordinates into a texture that repeats: u runs
+    well past the texture's width, and v is often negative. Wrapping each
+    corner into the page on its own -- which is what the converter used to do
+    -- throws the repeat count away, and a triangle whose corners land in
+    different tiles then interpolates backwards across the page between them.
+    That is the diagonal banding the beach showed.
 
-    u counts *texels*, 0..63 for a 64 texel page: four texels share a VRAM
-    halfword and the GPU selects the nibble from the low two bits of u, so a
-    64 texel page spans u 0..63 and sits at the start of its tpage window.
+    The fit is done per triangle instead. The corners are scaled from the
+    texture's own texels to the page's and shifted by whole tiles, so a
+    triangle that covers less than the page's repeats keeps its place in the
+    pattern and its neighbours in that patch still line up. A triangle that
+    covers more than a page can address is divided by the smallest whole factor
+    that makes it fit: it draws the texture coarser, but continuously, instead
+    of folding it back on itself.
+
+    The page's own capacity comes from `atlas.build`, which has already chosen
+    the slots by the time this runs; the four repeats a 2x2 page holds are what
+    `land.page_slots` reports.
     """
-    if source_width < 1:
-        source_width = 128
-    su = u % source_width
-    sv = v % source_width
-    su = int(round(su * page_width / source_width))
-    sv = int(round(sv * page_width / source_width))
-    su = min(page_width - 1, max(0, su))
-    sv = min(page_width - 1, max(0, sv))
-    return (su, sv)
+    if not land.mesh.tris:
+        return 0
+    slots = getattr(land, "page_slots", None) or []
+    worst = 1
+    for i, (i0, i1, i2, colour, uv, flags, index) in enumerate(land.mesh.tris):
+        if 0 <= index < len(land.page_sizes):
+            width, height = land.page_sizes[index]
+        else:
+            width, height = 128, 128
+        if index < len(slots):
+            cap_u, cap_v = slots[index][0], slots[index][1]
+        else:
+            cap_u = cap_v = tile - 1
+        corners, step = _page_corners(uv, width, height, tile, cap_u, cap_v)
+        land.mesh.tris[i] = (i0, i1, i2, colour, corners, flags, index)
+        if step == 1:
+            land.uv_exact += 1
+        else:
+            land.uv_scaled += 1
+            if step > worst:
+                worst = step
+    land.uv_worst = worst
+    return len(land.mesh.tris)
+
+
+def _page_corners(uv, width, height, tile, cap_u, cap_v):
+    """Three texel corners as page texels, plus the factor they were cut by."""
+    scale_x = tile / float(width if width > 0 else 128)
+    scale_y = tile / float(height if height > 0 else 128)
+    xs = [corner[0] * scale_x for corner in uv]
+    ys = [corner[1] * scale_y for corner in uv]
+    span_x = max(xs) - min(xs)
+    span_y = max(ys) - min(ys)
+    step = 1
+    if span_x > cap_u or span_y > cap_v:
+        step = max(int(math.ceil(span_x / float(cap_u))),
+                   int(math.ceil(span_y / float(cap_v))))
+    if step == 1:
+        # Whole tiles only: the corners keep their phase in the texture.
+        shift_x = tile * math.floor(min(xs) / tile)
+        shift_y = tile * math.floor(min(ys) / tile)
+        if max(xs) - shift_x > cap_u or max(ys) - shift_y > cap_v:
+            # The nearest tile boundary leaves the far corner past what the
+            # page addresses; stay inside the page and lose the phase instead.
+            shift_x, shift_y = min(xs), min(ys)
+    else:
+        shift_x, shift_y = min(xs), min(ys)
+    corners = []
+    for x, y in zip(xs, ys):
+        u = int(round((x - shift_x) / step))
+        v = int(round((y - shift_y) / step))
+        corners.append((min(cap_u, max(0, u)), min(cap_v, max(0, v))))
+    return tuple(corners), step
 
 
 def detail_page(pages, land, size=64):
