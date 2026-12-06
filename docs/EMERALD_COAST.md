@@ -403,12 +403,13 @@ diagonal bands are gone and the ground reads as grain at a consistent scale.
 ## Set pieces
 
 `SET0101S.BIN` places 989 objects on act 1's land; `tools/pkat/scenery.py` keeps
-the ones whose kind has a model in the stage module and which stand on the
-converted ground. The build ships **8 placements of 8 kinds**, 590 triangles:
-the palm `YASI3`, the arch rock, boulders, a bush and grass tufts.
+the ones whose kind has a model in the stage module and which stand near the
+start. The build ships **14 placements of 12 kinds**, 898 triangles: the palm
+`YASI3`, the fence `O FENA`, the arch rock, boulders, bushes, grass tufts and the
+waterfall (below). The archive is 447 896 bytes of its 448 KiB.
 
-A 1 600-triangle set-piece budget was measured and dropped. It places 19 objects
-of 11 kinds (1 592 triangles), and measured against the spawn view with
+A 1 600-triangle budget was measured and dropped. It places 19 objects of 11
+kinds (1 592 triangles), and measured against the spawn view with
 `.tmp/props_view.py`:
 
 | | |
@@ -417,15 +418,23 @@ of 11 kinds (1 592 triangles), and measured against the spawn view with
 | reachable on foot (continuous ground from the spawn) | 11 of 19 |
 | across land the slice does not ship | 8 of 19 -- 11 to 19 of their 24 ground samples find no ground |
 
-So the extra ~1 000 triangles buy scenery the player cannot see from where the
-act starts, a third of it stranded on ground that is not there. The archive's
-last 16 KiB goes back to the land split -- 64 units, 3 163 exact-tiling
-triangles instead of 80 units and 2 779 -- which is inside the one frame that
-can be captured. The props become worth having once the land slice is larger
-(streaming, or a bigger archive) and the objects stand on it.
+That budget bought duplicates of near kinds -- second fences, third bushes --
+rather than the one far placement that had been identified. So the budget stays
+at 900 triangles and `--props-far` at 2 500, which is what reaches the waterfall,
+and `--props-map` lifts a matched kind ahead of the near duplicates. The land
+split stays at 64 units.
 
-What is left is the 42 kinds with no model (339 placements: rings, springs,
-item boxes, the dolphin, Tikal's markers) -- see *Object trees with no name*.
+### The waterfall
+
+`O TAKI` is one of the 42 kinds with no model, and the one object the pool
+identifies beyond doubt: its six placements hang a 294 x 624 x 219 tree textured
+`m128_fall1` on the cliff, and the only tree in the module with that texture is
+`0x0CA8E15C` (144 triangles). `--props-map "O TAKI=0x0CA8E15C"` gives the kind
+that object and the converter places it at the nearest entry, **1 020 units** from the
+spawn and **44 degrees** off the camera's axis -- outside the frame that can be
+captured, and up a face the player cannot walk to, but on ground this slice
+ships. It is the first set piece placed on evidence instead of on the kinds
+table, and that mechanism is what the other 333 placements need.
 
 ## The frame budget
 
@@ -498,9 +507,8 @@ only acceptance test available on this machine.
 
 1. ~~**Decode the `0x0400` pages.**~~ Done: they are VQ+mips, decoded by
    `tools/dcst/pvm.py`. What remains is per-chunk `tpage` switching.
-2. **Set pieces.** Partly done: 8 placements ship, and the objects behind the 42
-   nameless kinds are located but not matched (`--scan-objects`, see
-   *Object trees with no name*). `SET0100S.BIN` is uncompressed and is a 32-byte header plus
+2. **Set pieces.** Partly done: 14 placements ship, one of them matched by
+   hand (`--scan-objects`, see *Object trees with no name*). `SET0100S.BIN` is uncompressed and is a 32-byte header plus
    `struct set_entry` records -- `u16 id, s16 ang_x/y/z, NJS_POINT3 pos,
    NJS_POINT3 scl` (788 in `SET0100S`, 989 in `SET0101S`). The positions and
    scales decode (a palm at (-522, 6, 200) scaled 4x), and
@@ -554,31 +562,29 @@ their literals land on module data that is not an `NJS_OBJECT` (evalflags
 `0x100080`, model pointer `0x0000F000`): a task or motion record, whose object
 is reached some other way.
 
-**What the module holds anyway.** `python -m pkat.build --scan-objects` lists
-every `NJS_OBJECT` in `STG01.PRS` that neither the land tables nor a resolved
-kind draws: **306 trees, 11 763 triangles**. The largest:
+**The palm, unmatched.** The two 306-triangle trees textured `am_sea14_64` to
+`am_sea17_128` are palms by size and shape (150 x 27 x 112, a crown), but no
+kind needs them: the act's palm kind `YASI3` already has its own 38-triangle
+model textured `am_sea23_64`/`am_sea19_32`, and no kind without a model places
+anything on the beach that could be a tree. They are most likely the palm the
+land chunks use at close range -- the module holds one palm per level of
+detail -- so placing them under a made-up kind would be a guess dressed as a
+match. Left unplaced.
 
-| address | triangles | size (model units) | textures | likely |
-|---|---|---|---|---|
-| `0x0CAA132C` | 1 250 | 1000 x 0 x 1000 | `am_sea210_64` | the sea plane |
-| `0x0CA2E428` | 344 | 17 x 14 x 44 | `am_sea01_32`..`am_sea04_64` | a bush |
-| `0x0CA2B1B0`, `0x0CA288D4` | 306 each | 150 x 27 x 112 | `am_sea14_64`..`am_sea17_128` | palms |
-| `0x0CA74F68`, `0x0CA795B4` | 164, 157 | 50 x 45 x 50 | `am_sea10_128`, `am_sea12_128` | boulders |
-| `0x0CA8E15C` | 144 | 294 x 624 x 219 | `m128_fall1` | the waterfall (`O TAKI`) |
-| `0x0CA1EB08` | 104 | 4059 x 1649 x 4036 | `am_sea210_64` | the far sea/sky box |
+**The 42 kinds, recounted.** 42 of 84 have no model, and only 22 of those 42
+place anything: those 22 own **339 of act 1's 989 placements**. 50 are within
+1 200 units of the start and 48 stand on ground the shipped slice covers; the
+rest are across the act. The number to quote is 339 placements in 22 kinds, not
+339 in 42 -- the other 20 name geometry no set entry uses.
 
-The plan's first route, now a command instead of a script. What it cannot do by
-itself is *name* them -- the data carries no name, so a kind has to be matched by
-size and texture. The waterfall is unambiguous; palms and boulders need the set
-entry's scale multiplied in before a match is safe, and the main-program models
-need the main image converted, which is a separate pipeline. Three ways forward:
+**Ways forward:**
 
 1. ~~Scan the module for unreachable `NJS_OBJECT` trees.~~ Done,
-   `--scan-objects`; the pool is listed above. Still open: matching those trees
-   to kinds.
-2. Convert the main program's model data, which is where most of the 42 nameless
+   `--scan-objects` (`--pvm-prs` for a compressed PVM); the pool is above.
+2. Convert the main program's model data, which is where most of the nameless
    kinds actually point.
-3. Place nothing more and run the act with land, the 8 set pieces and Sonic.
+3. Match the rest of the pool by size and texture and hand them over with
+   `--props-map`, as the waterfall is now.
 
 ## What this plan deliberately does not do
 

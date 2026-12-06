@@ -110,6 +110,13 @@ if(PSKatana_STAGE AND EXISTS "${PSKatana_STAGE_MODULE}" AND PSKatana_STAGE_PVMS)
 		foreach(SET IN LISTS PSKatana_STAGE_SETS)
 			list(APPEND PSKatana_STAGE_ARGS --set "${SET}")
 		endforeach()
+		# The waterfall is the one kind out of the 42 with no model whose object
+		# was identified for certain: `m128_fall1` is its water, and two of its six
+		# placements stand on ground this slice ships, 2 460 units out along the
+		# cliff. `--props-far` has to reach them, and `--props-map` puts them ahead
+		# of the nearer duplicates the budget would otherwise spend itself on.
+		list(APPEND PSKatana_STAGE_ARGS --props 900 --props-far 2500
+			--props-map "O TAKI=0x0CA8E15C")
 		message(STATUS "Set pieces: ${PSKatana_STAGE_SETS}")
 	else()
 		message(STATUS "Set pieces: none (no OBJ_BEACH.PRS or SET0*S.BIN in .tmp/)")

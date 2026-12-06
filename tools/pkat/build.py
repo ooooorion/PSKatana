@@ -70,7 +70,7 @@ def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
                 table_address=None, budget=None, far=None, set_paths=(),
                 props_pvm=None, prop_budget=600, prop_far=1200.0,
                 props_verbose=False, character_path=None, camera_path=None,
-                max_edge=0.0):
+                max_edge=0.0, prop_map=()):
     """Convert Emerald Coast's module into (land, pages, spawn, tables)."""
     with open(module_path, "rb") as handle:
         data = handle.read()
@@ -123,7 +123,7 @@ def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
         if best is not None:
             spawn = best[1]
 
-    props_report = ""
+    prop_first = []
     if set_paths and props_pvm:
         with open(props_pvm, "rb") as handle:
             prop_texs = dctex.load(handle.read(), pvm_prs)
@@ -147,9 +147,24 @@ def land_assets(module_path, module_prs=False, pvm_paths=(), pvm_prs=False,
                          if kind.object else "--")
                 print(f"  kind {kind.id:2d} {kind.name:<12} {model}")
         by_id = {kind.id: kind for kind in kinds}
+        mapped_report = []
+        for name, address in prop_map:
+            kind = next((k for k in kinds if k.name == name), None)
+            if kind is None:
+                raise SystemExit(f"--props-map: no kind named {name!r}")
+            triangles = scenery.triangles_of(module, address)
+            if not triangles:
+                raise SystemExit(f"--props-map: nothing at {address:#010x} "
+                                 f"for {name!r}")
+            kind.object = address
+            kind.triangles = len(triangles)
+            prop_first.append(kind.id)
+            mapped_report.append(f"  {name} mapped to {address:#010x}, "
+                                 f"{kind.triangles} triangles")
         props = scenery.convert(module, placed, by_id, converted, pages,
-                                near=spawn, far=prop_far, budget=prop_budget)
-        props_report = "\n" + props.report()
+                                near=spawn, far=prop_far, budget=prop_budget,
+                                first=prop_first)
+        props_report = "\n" + "\n".join(mapped_report + [props.report()])
 
     # The player's own mesh shares the stage's page namespace and its .ptx, so
     # one upload covers the frame; merging here keeps the two from drifting
@@ -192,7 +207,7 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
                  budget=None, far=None, page_limit=64, set_paths=(),
                  props_pvm=None, prop_budget=600, prop_far=1200.0,
                  props_verbose=False, character_path=None, camera_path=None,
-                 max_edge=0.0):
+                 max_edge=0.0, prop_map=()):
     report = None
     tex = None
     texture_entry = GROUND_TIM
@@ -202,7 +217,7 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
          character) = land_assets(
             module_path, module_prs, pvm_paths, pvm_prs, table_address,
             budget, far, set_paths, props_pvm, prop_budget, prop_far,
-            props_verbose, character_path, camera_path, max_edge)
+            props_verbose, character_path, camera_path, max_edge, prop_map)
         stage = converted.mesh
         # 128 units is about 9 m in the act's own units, which is the scale the
         # queries are asked at now: a 1 m character does not want to sweep a
@@ -274,8 +289,19 @@ def build_assets(out_dir, obj_path=None, ground_texture=None, ground_page=0,
     }
 
 
+def parse_props_map(pairs):
+    """`KIND=ADDR` arguments as `(name, address)`."""
+    out = []
+    for pair in pairs:
+        name, _sep, address = pair.rpartition("=")
+        if not name or not address:
+            raise SystemExit(f"--props-map wants KIND=ADDR, got {pair!r}")
+        out.append((name, int(address, 16)))
+    return out
+
+
 def scan_objects(module_path, module_prs=False, pvm_path=None,
-                 table_address=None):
+                 pvm_prs=False, table_address=None):
     """Print the object trees the stage module holds and nothing draws yet.
 
     These are the set-piece kinds that resolve to no model (see
@@ -293,7 +319,7 @@ def scan_objects(module_path, module_prs=False, pvm_path=None,
     if pvm_path:
         with open(pvm_path, "rb") as handle:
             raw = handle.read()
-        for tex in dctex.load(raw, module_prs):
+        for tex in dctex.load(raw, pvm_prs):
             names.append(tex.name.lower())
 
     module.find_land_table(table_address)
@@ -459,6 +485,11 @@ def main(argv=None):
                         help="triangle budget for the converted set pieces "
                              "(default 600: a handful of palms with the fences "
                              "and tufts that stand among them)")
+    parser.add_argument("--props-map", action="append", default=[],
+                        metavar="KIND=ADDR",
+                        help="give a kind with no model in the disc's code the "
+                             "object at ADDR (repeatable), for the objects "
+                             "matched by hand out of --scan-objects")
     parser.add_argument("--props-report", action="store_true",
                         help="print every kind's model, object address and "
                              "triangle count")
@@ -487,8 +518,9 @@ def main(argv=None):
 
     table_address = int(args.table, 16) if args.table else None
     if args.scan_objects:
-        return scan_objects(args.module, args.module_prs, args.props_pvm or
-                            (args.pvm[0] if args.pvm else None), table_address)
+        return scan_objects(args.module, args.module_prs,
+                            args.props_pvm or (args.pvm[0] if args.pvm else None),
+                            args.pvm_prs, table_address)
     if not args.out:
         parser.error("--out is required unless --scan-objects is given")
     info = build_assets(args.out, args.obj, args.ground_texture,
@@ -497,7 +529,8 @@ def main(argv=None):
                         table_address, args.triangles, args.far, args.pages,
                         args.set_files, args.props_pvm, args.props,
                         args.props_far, args.props_report, args.character,
-                        None, args.subdivide)
+                        None, args.subdivide,
+                        prop_map=parse_props_map(args.props_map))
     print(f"{info['tris']} tris, {info['verts']} verts, "
           f"{info['col_tris']} collision tris, grid {info['grid'][0]}x{info['grid'][1]}")
     print(f"wrote {info['path']} ({info['size']} bytes)")

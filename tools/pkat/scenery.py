@@ -625,7 +625,7 @@ def _distance(a, b):
 
 
 def convert(module, entries, kinds_by_id, stage, pages, near=(0.0, 0.0, 0.0),
-            far=2000.0, budget=1400, page_width=64):
+            far=2000.0, budget=1400, page_width=64, first=()):
     """Bake the set pieces near `near` into the stage mesh.
 
     `stage` is the converted land (`land.Land`): the triangles are appended to
@@ -633,7 +633,11 @@ def convert(module, entries, kinds_by_id, stage, pages, near=(0.0, 0.0, 0.0),
     runtime continues to draw one mesh, one page at a time.
 
     Only placements within `far` of the start are converted, nearest first,
-    until `budget` triangles are used. A stage's set files carry thousands of
+    until `budget` triangles are used. Kinds whose id is in `first` jump that
+    queue: they are the ones a human matched by hand (`--props-map`), which
+    exist because the set data names no model for them, and a far placement
+    that was identified deliberately outranks a nearer one the budget would
+    otherwise spend on duplicates. A stage's set files carry thousands of
     placements across the whole act, and neither the archive budget nor one
     frame's draw can hold them: the act streams them in as the player moves,
     which is the next stage of this port, not this one.
@@ -654,7 +658,7 @@ def convert(module, entries, kinds_by_id, stage, pages, near=(0.0, 0.0, 0.0),
             continue
         chosen.append((distance, entry, kind))
 
-    chosen.sort(key=lambda item: item[0])
+    chosen.sort(key=lambda item: (item[2].id not in first, item[0]))
     used = 0
     taken = set()
 
